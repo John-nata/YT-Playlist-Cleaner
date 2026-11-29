@@ -4,7 +4,7 @@
 
 ## Overview
 
-YouTube Playlist Cleaner is a userscript that helps you tidy up your YouTube playlists by automatically removing videos based on customisable settings. Version 2.0 introduces advanced features like batch processing, dark mode, unavailable-video filtering, age-based deletion rules, and 17 new language translations for a refined experience.
+YouTube Playlist Cleaner is a userscript that helps you tidy up your YouTube playlists by automatically removing videos based on customisable settings. 
 
 The development of this script was inspired by [@colejd's work](https://gist.github.com/astamicu/eb351ce10451f1a51b71a1287d36880f?permalink_comment_id=4489588#gistcomment-4489588).
 

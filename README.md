@@ -1,8 +1,6 @@
 # YouTube Playlist Cleaner
 
-![Userscript](https://shields.io)
 [Installation](#installation) · [Changelog](https://github.com/John-nata/YT-Playlist-Cleaner/blob/main/changelog.md) · [Features](#features) · [Configuration](#configuration) · [Support](#support)
-
 
 ## Overview
 

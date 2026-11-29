@@ -38,6 +38,8 @@ let state = {
   isPaused: false,
   isAutoPaused: false,
   isStopped: false,
+  isInitializing: false,
+  isMinimizedSession: false,
   pauseState: 'running',
   pauseNotificationId: null,
   startTime: null,
@@ -250,7 +252,7 @@ function ensureMasterStyles() {
     /* Container Shell with smooth width transitions */
     #yt-playlist-cleaner-ui {
       position: fixed;
-      z-index: 9999;
+      z-index: 2147483647;
       font-family: 'YouTube Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
       border-radius: 18px;
       display: flex;
@@ -952,7 +954,7 @@ function ensureMasterStyles() {
       position: fixed;
       top: 60px;
       right: 24px;
-      z-index: 9999;
+      z-index: 2147483647;
       padding: 8px 14px;
       border-radius: 24px;
       display: flex;
@@ -1196,12 +1198,16 @@ function createFloatingUI() {
 
   ensureMasterStyles();
 
-  // Restore saved position or default
+  // Restore saved position clamped to current visible viewport
   let savedPos = { top: '60px', right: '24px' };
   try {
     const pos = JSON.parse(localStorage.getItem('ytPlaylistCleanerPos'));
-    if (pos && pos.top && pos.left) {
-      savedPos = { top: pos.top + 'px', left: pos.left + 'px', right: 'auto' };
+    if (pos && typeof pos.top === 'number' && typeof pos.left === 'number') {
+      const maxTop = Math.max(10, window.innerHeight - 120);
+      const maxLeft = Math.max(10, window.innerWidth - 200);
+      const clampedTop = Math.min(Math.max(10, pos.top), maxTop);
+      const clampedLeft = Math.min(Math.max(10, pos.left), maxLeft);
+      savedPos = { top: clampedTop + 'px', left: clampedLeft + 'px', right: 'auto' };
     }
   } catch (e) {}
 
@@ -1277,8 +1283,7 @@ function createFloatingUI() {
   closeDot.addEventListener('click', (e) => {
     e.stopPropagation();
     floatingUI.style.display = 'none';
-    config.minimized = true;
-    saveConfig();
+    state.isMinimizedSession = true;
     showMinimizedPill();
   });
 
@@ -1605,17 +1610,21 @@ function observeSizeChanges(element) {
   resizeObserver.observe(element);
 }
 
-// Minimize UI logic
+// Minimize UI logic (session-scoped so fresh page loads always show the panel)
 function minimizeUI() {
   const ui = document.getElementById("yt-playlist-cleaner-ui");
   if (ui) ui.style.display = "none";
-  config.minimized = true;
-  saveConfig();
+  state.isMinimizedSession = true;
   showMinimizedPill();
 }
 
 function showMinimizedPill() {
-  if (document.getElementById("ytpc-minimized-pill")) return;
+  const existingPill = document.getElementById("ytpc-minimized-pill");
+  if (existingPill) {
+    existingPill.style.display = "flex";
+    updateTheme();
+    return;
+  }
 
   const isDark = getEffectiveThemeIsDark();
   const pill = document.createElement("div");
@@ -1631,12 +1640,13 @@ function showMinimizedPill() {
 
   pill.addEventListener("click", () => {
     pill.remove();
-    config.minimized = false;
-    saveConfig();
+    state.isMinimizedSession = false;
     const ui = document.getElementById("yt-playlist-cleaner-ui");
     if (ui) {
       ui.style.display = "flex";
       updateTheme();
+    } else {
+      createFloatingUI();
     }
   });
 
@@ -1664,8 +1674,10 @@ function makeDraggable(element, handle) {
     pos3 = e.clientX;
     pos4 = e.clientY;
 
-    const newTop = Math.max(10, element.offsetTop - pos2);
-    const newLeft = Math.max(10, element.offsetLeft - pos1);
+    const maxTop = Math.max(10, window.innerHeight - 80);
+    const maxLeft = Math.max(10, window.innerWidth - 160);
+    const newTop = Math.min(Math.max(10, element.offsetTop - pos2), maxTop);
+    const newLeft = Math.min(Math.max(10, element.offsetLeft - pos1), maxLeft);
 
     element.style.top = newTop + "px";
     element.style.left = newLeft + "px";
@@ -1769,12 +1781,15 @@ function* getVideos() {
       dateAdded = parseRelativeDate(infoText);
     }
 
-    const menuButton = menuEl.querySelector("yt-icon-button#button");
+    const menuButton = menuEl.querySelector("yt-icon-button#button, button#button, #button-shape button, button");
+    const rawProgress = progressEl?.data?.percentDurationWatched;
+    const cssProgress = parseFloat(progressEl?.querySelector("#progress")?.style?.width);
+    const progress = typeof rawProgress === 'number' ? rawProgress : (!isNaN(cssProgress) ? cssProgress : 0);
 
     yield {
       container: video,
       title: titleText,
-      progress: progressEl?.data?.percentDurationWatched ?? 0,
+      progress: progress,
       menu: menuEl,
       menuButton: menuButton,
       isUnavailable: isUnavailable,
@@ -2011,7 +2026,7 @@ async function deleteVideo(video, countdownText) {
     const popup = await waitForElement("ytd-menu-popup-renderer", 5000);
     await sleep(400);
 
-    const menuItems = Array.from(popup.querySelectorAll("ytd-menu-service-item-renderer"));
+    const menuItems = Array.from(popup.querySelectorAll("ytd-menu-service-item-renderer, tp-yt-paper-item, yt-list-item-view-model"));
     const deleteBtn = menuItems.find((item) => {
       const text = item.textContent.toLowerCase().trim();
       return Object.values(deleteButtonTexts).flat().some(buttonText =>
@@ -2215,6 +2230,8 @@ function loadConfig() {
       if (!parsed.themeMode) {
         config.themeMode = 'auto';
       }
+      // Never trap UI in minimized state across fresh page loads
+      config.minimized = false;
     } catch (e) {
       originalError('Error parsing saved config:', e);
     }
@@ -2253,15 +2270,13 @@ function handlePageNavigation() {
   const pill = document.getElementById("ytpc-minimized-pill");
 
   if (onPlaylist) {
-    if (!ui) {
+    if (!ui && !state.isMinimizedSession) {
       initializeScript();
-    } else {
-      if (!config.minimized) {
-        ui.style.display = "flex";
-      } else {
-        if (!pill) showMinimizedPill();
-        else pill.style.display = "flex";
-      }
+    } else if (state.isMinimizedSession) {
+      showMinimizedPill();
+    } else if (ui) {
+      ui.style.display = "flex";
+      clampUIToViewport(ui);
       updateTheme();
     }
   } else {
@@ -2286,24 +2301,45 @@ function handlePageNavigation() {
   }
 }
 
-// Initial script initialization
-async function initializeScript() {
-  if (!isPlaylistPage()) return;
+function clampUIToViewport(ui) {
+  if (!ui) return;
+  const rect = ui.getBoundingClientRect();
+  if (ui.style.left && ui.style.left !== 'auto') {
+    const maxLeft = Math.max(10, window.innerWidth - Math.min(rect.width || 380, 200));
+    const maxTop = Math.max(10, window.innerHeight - 120);
+    const currentLeft = parseInt(ui.style.left, 10);
+    const currentTop = parseInt(ui.style.top, 10);
+    if (!isNaN(currentLeft) && currentLeft > maxLeft) ui.style.left = maxLeft + 'px';
+    if (!isNaN(currentTop) && currentTop > maxTop) ui.style.top = maxTop + 'px';
+  }
+}
 
-  if (document.getElementById("yt-playlist-cleaner-ui")) {
-    const existing = document.getElementById("yt-playlist-cleaner-ui");
-    if (!config.minimized) existing.style.display = "flex";
+window.addEventListener('resize', () => {
+  clampUIToViewport(document.getElementById("yt-playlist-cleaner-ui"));
+});
+
+// Initial script initialization (with concurrency guard)
+async function initializeScript() {
+  if (!isPlaylistPage() || state.isInitializing) return;
+
+  const existing = document.getElementById("yt-playlist-cleaner-ui");
+  if (existing) {
+    if (!state.isMinimizedSession) {
+      existing.style.display = "flex";
+      clampUIToViewport(existing);
+    }
     updateTheme();
     return;
   }
 
-  loadConfig();
-  originalLog('Config loaded:', config);
-
+  state.isInitializing = true;
   try {
+    loadConfig();
+    originalLog('Config loaded:', config);
+
     await new Promise((resolve) => {
       const checkYouTube = setInterval(() => {
-        if (document.querySelector('ytd-app')) {
+        if (document.querySelector('ytd-app') && document.body) {
           clearInterval(checkYouTube);
           resolve();
         }
@@ -2313,14 +2349,12 @@ async function initializeScript() {
     await sleep(1000);
     if (!isPlaylistPage()) return;
 
-    if (config.minimized) {
-      showMinimizedPill();
-    } else {
-      createFloatingUI();
-    }
+    createFloatingUI();
     originalLog('Modern UI initialized');
   } catch (error) {
     originalError('Error during initialization:', error);
+  } finally {
+    state.isInitializing = false;
   }
 }
 

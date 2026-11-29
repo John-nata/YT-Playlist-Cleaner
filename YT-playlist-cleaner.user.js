@@ -1,9 +1,10 @@
 // ==UserScript==
 // @name YT Playlist Cleaner
-// @version 2.0.5
+// @version 3.0.0
 // @description A handy tool to tidy up your YouTube playlists with custom settings and smart features
 // @author John-nata
-// @match https://www.youtube.com/playlist*
+// @match https://www.youtube.com/*
+// @match https://youtube.com/*
 // @run-at document-idle
 // @grant none
 // @homepageURL https://github.com/John-nata/YT-Playlist-Cleaner
@@ -21,11 +22,11 @@ let config = {
   pauseDuration: 60,
   shuffleDelete: false,
   autoScrollEvery: 25,
-  darkMode: false,
-  // Only delete unavailable (private/deleted) videos
+  themeMode: 'auto', // 'auto' | 'dark' | 'light'
   onlyUnavailable: false,
-  // Skip videos added within last N days (0 = disabled)
   deleteOlderThanDays: 0,
+  minimized: false,
+  advancedExpanded: false
 };
 
 // Keeps track of what's happening during the clean-up
@@ -36,6 +37,7 @@ let state = {
   skippedCount: 0,
   isPaused: false,
   isAutoPaused: false,
+  isStopped: false,
   pauseState: 'running',
   pauseNotificationId: null,
   startTime: null,
@@ -49,19 +51,48 @@ let state = {
   }
 };
 
-// Store original console methods to prevent infinite recursion
+// Store original console methods to prevent recursion
 const originalLog = console.log.bind(console);
 const originalWarn = console.warn.bind(console);
 const originalError = console.error.bind(console);
 
-// Check if it's first time and show welcome message
-if (!localStorage.getItem('ytPlaylistCleanerFirstTime')) {
-  window.addEventListener('load', () => {
-    setTimeout(showFirstTimeMessage, 2000);
-  });
+// Detect if current YouTube page is specifically a playlist
+function isPlaylistPage() {
+  return window.location.pathname.startsWith('/playlist');
 }
 
-// Add Trusted Types policy for innerHTML safety
+// Detect YouTube native theme across all elements & configs
+function isYouTubeDark() {
+  const docEl = document.documentElement;
+  const ytdApp = document.querySelector('ytd-app');
+
+  // Check <html> attribute
+  if (docEl && (docEl.hasAttribute('dark') || docEl.getAttribute('dark') === 'true')) return true;
+
+  // Check <ytd-app> attribute
+  if (ytdApp && (ytdApp.hasAttribute('dark') || ytdApp.getAttribute('dark') === 'true')) return true;
+
+  // Check YouTube internal config object
+  try {
+    if (window.ytcfg && typeof window.ytcfg.get === 'function') {
+      if (window.ytcfg.get('IS_DARK_THEME') === true) return true;
+    }
+  } catch (e) {}
+
+  // Check system media query
+  if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) return true;
+
+  return false;
+}
+
+// Resolve whether dark mode is currently active
+function getEffectiveThemeIsDark() {
+  if (config.themeMode === 'dark') return true;
+  if (config.themeMode === 'light') return false;
+  return isYouTubeDark();
+}
+
+// Trusted Types policy for innerHTML safety
 let ttPolicy = null;
 if (window.trustedTypes && window.trustedTypes.createPolicy) {
   try {
@@ -69,7 +100,7 @@ if (window.trustedTypes && window.trustedTypes.createPolicy) {
       createHTML: (string) => string
     });
   } catch (e) {
-    // Policy already exists, ignore
+    // Policy already exists
   }
 }
 
@@ -77,52 +108,43 @@ function sanitizeHTML(htmlString) {
   return ttPolicy ? ttPolicy.createHTML(htmlString) : htmlString;
 }
 
+// Check first-time run
+if (!localStorage.getItem('ytPlaylistCleanerFirstTime')) {
+  window.addEventListener('load', () => {
+    if (isPlaylistPage()) {
+      setTimeout(showFirstTimeMessage, 2000);
+    }
+  });
+}
+
 function showFirstTimeMessage() {
   const modal = document.createElement('div');
   modal.style.cssText = `
-    position: fixed;
-    top: 0;
-    left: 0;
-    width: 100%;
-    height: 100%;
-    background: rgba(0, 0, 0, 0.7);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    z-index: 99999;
+    position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+    background: rgba(0, 0, 0, 0.75); display: flex; align-items: center; justify-content: center;
+    z-index: 100000;
   `;
 
   const content = document.createElement('div');
   content.style.cssText = `
-    background: white;
-    padding: 32px;
-    border-radius: 16px;
-    max-width: 500px;
-    text-align: center;
-    font-family: 'YouTube Sans', Roboto, Arial, sans-serif;
-    box-shadow: 0 4px 24px rgba(0,0,0,0.2);
+    background: white; padding: 32px; border-radius: 20px; max-width: 500px;
+    text-align: center; font-family: 'YouTube Sans', Roboto, Arial, sans-serif;
+    box-shadow: 0 12px 40px rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.2);
   `;
   content.innerHTML = sanitizeHTML(`
-    <h2 style="margin: 0 0 24px 0; color: #030303; font-size: 32px;">G'day! 👋</h2>
-    <p style="margin: 0 0 20px 0; color: #606060; line-height: 1.6; font-size: 18px;">
-      Thanks heaps for using YouTube Playlist Cleaner!
+    <h2 style="margin: 0 0 18px 0; color: #0f0f0f; font-size: 28px; font-weight: 700;">G'day! 👋</h2>
+    <p style="margin: 0 0 16px 0; color: #505050; line-height: 1.6; font-size: 16px;">
+      Thanks for using <strong>YouTube Playlist Cleaner</strong>!
     </p>
-    <p style="margin: 0 0 32px 0; color: #606060; line-height: 1.6; font-size: 18px;">
-      <strong>Pro tip:</strong> Sort your playlist by "Date added (oldest)" before cleaning.
-      If you can't see the sorting dropdown, remove all the shorts in your Watch Later list.
-      Please, don't forget to click Star on the Github repo.
+    <p style="margin: 0 0 24px 0; color: #505050; line-height: 1.6; font-size: 15px;">
+      <strong>Pro tip:</strong> Sort your playlist by <em>"Date added (oldest)"</em> before cleaning.
+      If you can't see the sorting dropdown, remove Shorts from your Watch Later list.
     </p>
     <button id="welcome-close-btn" style="
-      background: #065fd4;
-      color: white;
-      border: none;
-      padding: 14px 32px;
-      border-radius: 24px;
-      font-size: 18px;
-      font-weight: 500;
-      cursor: pointer;
-      transition: background 0.2s;
-    ">Got it, thanks!</button>
+      background: #ff0000; color: white; border: none; padding: 12px 32px;
+      border-radius: 24px; font-size: 16px; font-weight: 600; cursor: pointer;
+      box-shadow: 0 4px 14px rgba(255,0,0,0.3); transition: transform 0.2s, background 0.2s;
+    ">Got it, let's clean!</button>
   `);
 
   modal.appendChild(content);
@@ -135,16 +157,9 @@ function showFirstTimeMessage() {
   };
 }
 
-// Grab the YouTube app element
-const app = document.querySelector("ytd-app");
-if (!app) {
-  originalLog("[YT Playlist Cleaner] ytd-app not found, exiting");
-}
-
-// Helper function to pause
 const sleep = (timeout) => new Promise((res) => setTimeout(res, timeout));
 
-// Multi-language support
+// Multi-language delete button dictionary
 const deleteButtonTexts = {
   en: ["Delete", "Remove from Watch Later"],
   es: ["Eliminar", "Quitar de Ver más tarde"],
@@ -185,9 +200,8 @@ const deleteButtonTexts = {
 function waitForElement(selector, timeout = 5000) {
   return new Promise((resolve, reject) => {
     const existing = document.querySelector(selector);
-    if (existing) {
-      return resolve(existing);
-    }
+    if (existing) return resolve(existing);
+
     const timeoutId = setTimeout(() => {
       observer.disconnect();
       reject(new Error(`waitForElement: "${selector}" not found within ${timeout}ms`));
@@ -209,256 +223,1433 @@ function waitForElement(selector, timeout = 5000) {
   });
 }
 
+// Master Stylesheet for Modern UI
+function ensureMasterStyles() {
+  if (document.getElementById('yt-playlist-cleaner-master-styles')) return;
+
+  const styleSheet = document.createElement('style');
+  styleSheet.id = 'yt-playlist-cleaner-master-styles';
+  styleSheet.textContent = `
+    @keyframes ytpc-pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.6; transform: scale(0.92); }
+    }
+    @keyframes ytpc-slideIn {
+      from { transform: translateY(10px) scale(0.98); opacity: 0; }
+      to { transform: translateY(0) scale(1); opacity: 1; }
+    }
+    @keyframes ytpc-pillIn {
+      from { transform: translateY(-10px) scale(0.95); opacity: 0; }
+      to { transform: translateY(0) scale(1); opacity: 1; }
+    }
+    @keyframes ytpc-shimmer {
+      0% { background-position: -200% 0; }
+      100% { background-position: 200% 0; }
+    }
+
+    /* Container Shell with smooth width transitions */
+    #yt-playlist-cleaner-ui {
+      position: fixed;
+      z-index: 9999;
+      font-family: 'YouTube Sans', 'Roboto', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      border-radius: 18px;
+      display: flex;
+      flex-direction: column;
+      box-sizing: border-box;
+      max-height: 90vh;
+      resize: both;
+      overflow: hidden;
+      animation: ytpc-slideIn 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+      transition: width 0.35s cubic-bezier(0.16, 1, 0.3, 1),
+                  background 0.25s ease,
+                  border-color 0.25s ease,
+                  box-shadow 0.25s ease;
+    }
+
+    /* Compact mode sizing (Default) */
+    #yt-playlist-cleaner-ui.ytpc-compact {
+      width: 380px;
+      min-width: 340px;
+      max-width: 480px;
+    }
+    /* Expanded dashboard mode sizing */
+    #yt-playlist-cleaner-ui.ytpc-expanded {
+      width: 720px;
+      min-width: 620px;
+      max-width: 95vw;
+    }
+
+    /* Light Theme (Subtle satin gradients, no blur) */
+    #yt-playlist-cleaner-ui.ytpc-light {
+      background: linear-gradient(180deg, #ffffff 0%, #f6f7fa 100%);
+      color: #0f0f0f;
+      border: 1px solid #e1e3e8;
+      box-shadow: 0 16px 44px rgba(0,0,0,0.12), 0 2px 10px rgba(0,0,0,0.06);
+    }
+    #yt-playlist-cleaner-ui.ytpc-light .ytpc-header {
+      background: linear-gradient(180deg, #ffffff 0%, #f2f3f7 100%);
+      border-bottom: 1px solid #e5e6ea;
+    }
+    #yt-playlist-cleaner-ui.ytpc-light .ytpc-card {
+      background: #ffffff;
+      border: 1px solid #e6e7eb;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.03);
+    }
+    #yt-playlist-cleaner-ui.ytpc-light .ytpc-card-title {
+      color: #1a1a1a;
+    }
+    #yt-playlist-cleaner-ui.ytpc-light .ytpc-field-label {
+      color: #555555;
+    }
+    #yt-playlist-cleaner-ui.ytpc-light .ytpc-unit-badge {
+      color: #777777;
+      background: #f0f1f4;
+      border: 1px solid #e2e3e8;
+    }
+    #yt-playlist-cleaner-ui.ytpc-light .ytpc-stepper-box {
+      background: linear-gradient(180deg, #f8f9fb 0%, #eff0f4 100%);
+      border: 1px solid #dcdde2;
+    }
+    #yt-playlist-cleaner-ui.ytpc-light .ytpc-stepper-input {
+      color: #0f0f0f;
+    }
+    #yt-playlist-cleaner-ui.ytpc-light .ytpc-step-btn {
+      color: #333333;
+      background: #ffffff;
+      border: 1px solid #dcdde2;
+    }
+    #yt-playlist-cleaner-ui.ytpc-light .ytpc-step-btn:hover {
+      background: #f2f3f7;
+      color: #000000;
+    }
+    #yt-playlist-cleaner-ui.ytpc-light .ytpc-toggle-label {
+      color: #2b2b2e;
+    }
+    #yt-playlist-cleaner-ui.ytpc-light .ytpc-adv-toggle-bar {
+      background: linear-gradient(180deg, #f9fafc 0%, #eef0f5 100%);
+      border: 1px solid #dcdee4;
+      color: #333338;
+    }
+    #yt-playlist-cleaner-ui.ytpc-light .ytpc-adv-toggle-bar:hover {
+      background: linear-gradient(180deg, #ffffff 0%, #f3f4f8 100%);
+      border-color: #c9cbd2;
+    }
+    #yt-playlist-cleaner-ui.ytpc-light .ytpc-dashboard {
+      background: #ffffff;
+      border: 1px solid #e6e7eb;
+    }
+    #yt-playlist-cleaner-ui.ytpc-light .ytpc-log-console {
+      background: #f6f7fa;
+      color: #222225;
+      border: 1px solid #e2e3e8;
+    }
+    #yt-playlist-cleaner-ui.ytpc-light .ytpc-clear-btn {
+      color: #666666;
+      background: #eceef2;
+    }
+    #yt-playlist-cleaner-ui.ytpc-light .ytpc-clear-btn:hover {
+      background: #e0e2e8;
+      color: #000000;
+    }
+
+    /* Dark Theme (Subtle deep-slate gradients, no blur) */
+    #yt-playlist-cleaner-ui.ytpc-dark {
+      background: linear-gradient(180deg, #1b1b20 0%, #131316 100%);
+      color: #f1f1f1;
+      border: 1px solid rgba(255,255,255,0.08);
+      box-shadow: 0 20px 50px rgba(0,0,0,0.6), 0 0 0 1px rgba(255,255,255,0.05);
+    }
+    #yt-playlist-cleaner-ui.ytpc-dark .ytpc-header {
+      background: linear-gradient(180deg, #24242a 0%, #1c1c22 100%);
+      border-bottom: 1px solid rgba(255,255,255,0.07);
+    }
+    #yt-playlist-cleaner-ui.ytpc-dark .ytpc-card {
+      background: linear-gradient(180deg, #222228 0%, #1c1c21 100%);
+      border: 1px solid rgba(255,255,255,0.06);
+      box-shadow: 0 4px 14px rgba(0,0,0,0.3);
+    }
+    #yt-playlist-cleaner-ui.ytpc-dark .ytpc-card-title {
+      color: #ffffff;
+    }
+    #yt-playlist-cleaner-ui.ytpc-dark .ytpc-field-label {
+      color: #a4a4af;
+    }
+    #yt-playlist-cleaner-ui.ytpc-dark .ytpc-unit-badge {
+      color: #9b9ba6;
+      background: #272730;
+      border: 1px solid rgba(255,255,255,0.08);
+    }
+    #yt-playlist-cleaner-ui.ytpc-dark .ytpc-stepper-box {
+      background: linear-gradient(180deg, #17171b 0%, #111114 100%);
+      border: 1px solid #33333c;
+    }
+    #yt-playlist-cleaner-ui.ytpc-dark .ytpc-stepper-input {
+      color: #ffffff;
+    }
+    #yt-playlist-cleaner-ui.ytpc-dark .ytpc-step-btn {
+      color: #cccccc;
+      background: #27272f;
+      border: 1px solid #3d3d48;
+    }
+    #yt-playlist-cleaner-ui.ytpc-dark .ytpc-step-btn:hover {
+      background: #363642;
+      color: #ffffff;
+    }
+    #yt-playlist-cleaner-ui.ytpc-dark .ytpc-toggle-label {
+      color: #e2e2e8;
+    }
+    #yt-playlist-cleaner-ui.ytpc-dark .ytpc-adv-toggle-bar {
+      background: linear-gradient(180deg, #282830 0%, #1f1f25 100%);
+      border: 1px solid #3a3a46;
+      color: #dedee4;
+    }
+    #yt-playlist-cleaner-ui.ytpc-dark .ytpc-adv-toggle-bar:hover {
+      background: linear-gradient(180deg, #30303a 0%, #25252e 100%);
+      border-color: #4a4a58;
+    }
+    #yt-playlist-cleaner-ui.ytpc-dark .ytpc-dashboard {
+      background: linear-gradient(180deg, #212127 0%, #1b1b20 100%);
+      border: 1px solid rgba(255,255,255,0.06);
+    }
+    #yt-playlist-cleaner-ui.ytpc-dark .ytpc-log-console {
+      background: #111114;
+      color: #aaacb5;
+      border: 1px solid #282830;
+    }
+    #yt-playlist-cleaner-ui.ytpc-dark .ytpc-clear-btn {
+      color: #aaaaaa;
+      background: #292932;
+    }
+    #yt-playlist-cleaner-ui.ytpc-dark .ytpc-clear-btn:hover {
+      background: #363642;
+      color: #ffffff;
+    }
+
+    /* Header Bar */
+    .ytpc-header {
+      display: flex;
+      align-items: center;
+      padding: 12px 18px;
+      cursor: grab;
+      user-select: none;
+      flex-shrink: 0;
+      gap: 12px;
+    }
+    .ytpc-header:active {
+      cursor: grabbing;
+    }
+    .ytpc-brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .ytpc-logo-icon {
+      width: 26px;
+      height: 26px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 7px;
+      background: linear-gradient(135deg, #ff0000 0%, #cc0000 100%);
+      box-shadow: 0 2px 8px rgba(255,0,0,0.35);
+      flex-shrink: 0;
+    }
+    .ytpc-title {
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: -0.2px;
+      margin: 0;
+    }
+
+    /* Status Badge */
+    .ytpc-status-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 9px;
+      border-radius: 12px;
+      font-size: 10.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      background: rgba(46, 204, 113, 0.15);
+      color: #2ecc71;
+    }
+    .ytpc-status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+    .ytpc-status-badge.running .ytpc-status-dot {
+      animation: ytpc-pulse 1.2s infinite ease-in-out;
+    }
+
+    /* Header Controls */
+    .ytpc-header-controls {
+      margin-left: auto;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .ytpc-icon-btn {
+      width: 32px;
+      height: 32px;
+      border-radius: 8px;
+      border: none;
+      background: transparent;
+      color: inherit;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 15px;
+      transition: background 0.15s ease, transform 0.12s ease;
+      opacity: 0.85;
+    }
+    .ytpc-icon-btn:hover {
+      opacity: 1;
+      background: rgba(128,128,128,0.18);
+      transform: scale(1.05);
+    }
+    .ytpc-icon-btn:active {
+      transform: scale(0.95);
+    }
+
+    /* Window action dots */
+    .ytpc-window-dots {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-left: 6px;
+    }
+    .ytpc-dot-btn {
+      width: 12px;
+      height: 12px;
+      border-radius: 50%;
+      border: none;
+      padding: 0;
+      cursor: pointer;
+      transition: transform 0.1s;
+    }
+    .ytpc-dot-btn:hover {
+      transform: scale(1.15);
+    }
+    .ytpc-dot-close { background: #ff5f56; }
+
+    /* Content Area */
+    .ytpc-body {
+      padding: 16px;
+      overflow-y: auto;
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    /* Grid Layout */
+    .ytpc-grid {
+      display: grid;
+      gap: 14px;
+      transition: grid-template-columns 0.35s ease;
+    }
+    #yt-playlist-cleaner-ui.ytpc-compact .ytpc-grid {
+      grid-template-columns: 1fr;
+    }
+    #yt-playlist-cleaner-ui.ytpc-expanded .ytpc-grid {
+      grid-template-columns: 1fr 1fr;
+    }
+
+    /* Advanced card visibility toggle */
+    #yt-playlist-cleaner-ui.ytpc-compact .ytpc-adv-card {
+      display: none !important;
+    }
+    #yt-playlist-cleaner-ui.ytpc-expanded .ytpc-adv-card {
+      display: flex !important;
+      animation: ytpc-slideIn 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    /* Advanced Toggle Bar */
+    .ytpc-adv-toggle-bar {
+      padding: 10px 14px;
+      border-radius: 12px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      user-select: none;
+      transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .ytpc-adv-toggle-bar:active {
+      transform: scale(0.98);
+    }
+    .ytpc-adv-chevron {
+      font-size: 13px;
+      transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    #yt-playlist-cleaner-ui.ytpc-expanded .ytpc-adv-chevron {
+      transform: rotate(180deg);
+    }
+
+    /* Cards */
+    .ytpc-card {
+      border-radius: 14px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .ytpc-card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 2px;
+    }
+    .ytpc-card-title {
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: -0.1px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    /* Fields & Stepper */
+    .ytpc-field {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .ytpc-field-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .ytpc-field-label {
+      font-size: 12.5px;
+      font-weight: 500;
+    }
+    .ytpc-unit-badge {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 6px;
+      border-radius: 6px;
+      text-transform: uppercase;
+      letter-spacing: 0.3px;
+    }
+    .ytpc-stepper-box {
+      display: flex;
+      align-items: center;
+      border-radius: 10px;
+      padding: 3px;
+      gap: 4px;
+      transition: border-color 0.2s;
+    }
+    .ytpc-stepper-box:focus-within {
+      border-color: #ff0000 !important;
+      box-shadow: 0 0 0 2px rgba(255,0,0,0.18);
+    }
+    .ytpc-step-btn {
+      width: 32px;
+      height: 32px;
+      border-radius: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 16px;
+      font-weight: 600;
+      cursor: pointer;
+      user-select: none;
+      transition: all 0.15s ease;
+      flex-shrink: 0;
+    }
+    .ytpc-step-btn:active {
+      transform: scale(0.92);
+    }
+    .ytpc-stepper-input {
+      flex: 1;
+      border: none;
+      background: transparent;
+      text-align: center;
+      font-size: 14px;
+      font-weight: 600;
+      outline: none;
+      -moz-appearance: textfield;
+      min-width: 40px;
+    }
+    .ytpc-stepper-input::-webkit-outer-spin-button,
+    .ytpc-stepper-input::-webkit-inner-spin-button {
+      -webkit-appearance: none;
+      margin: 0;
+    }
+
+    /* Action Buttons Row */
+    .ytpc-actions-row {
+      display: flex;
+      gap: 10px;
+      margin-top: 6px;
+      align-items: center;
+    }
+    .ytpc-btn-primary {
+      flex: 1;
+      padding: 11px 18px;
+      background: linear-gradient(135deg, #ff1a1a 0%, #cc0000 100%);
+      color: #ffffff;
+      border: none;
+      border-radius: 24px;
+      font-size: 13.5px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.2), 0 4px 14px rgba(255,0,0,0.35);
+      transition: transform 0.15s, box-shadow 0.15s, filter 0.15s, background 0.2s;
+    }
+    .ytpc-btn-primary:hover {
+      filter: brightness(1.08);
+      transform: translateY(-1px);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.25), 0 6px 18px rgba(255,0,0,0.45);
+    }
+    .ytpc-btn-primary:active {
+      transform: translateY(0.5px) scale(0.98);
+    }
+    .ytpc-btn-primary.is-pause {
+      background: linear-gradient(180deg, #3a3a44 0%, #292931 100%) !important;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.1), 0 4px 12px rgba(0,0,0,0.2) !important;
+    }
+    .ytpc-btn-primary.is-resume {
+      background: linear-gradient(135deg, #2ecc71 0%, #27ae60 100%) !important;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.2), 0 4px 14px rgba(46,204,113,0.35) !important;
+    }
+
+    /* Stop Button */
+    .ytpc-btn-stop {
+      padding: 11px 18px;
+      background: linear-gradient(180deg, #3d2828 0%, #2d1c1c 100%);
+      color: #ff6b6b;
+      border: 1px solid rgba(255, 107, 107, 0.3);
+      border-radius: 24px;
+      font-size: 13.5px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: all 0.15s ease;
+      animation: ytpc-slideIn 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .ytpc-btn-stop:hover {
+      background: linear-gradient(135deg, #c0392b 0%, #962d22 100%);
+      color: #ffffff;
+      border-color: transparent;
+      transform: translateY(-1px);
+      box-shadow: 0 4px 14px rgba(192, 57, 43, 0.4);
+    }
+    .ytpc-btn-stop:active {
+      transform: scale(0.95);
+    }
+
+    /* Modern iOS/Material Toggle Switch */
+    .ytpc-toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 0;
+    }
+    .ytpc-toggle-info {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+    }
+    .ytpc-toggle-label {
+      font-size: 13px;
+      font-weight: 500;
+      user-select: none;
+    }
+    .ytpc-tooltip-icon {
+      font-size: 13px;
+      opacity: 0.6;
+      cursor: help;
+      transition: opacity 0.15s;
+    }
+    .ytpc-tooltip-icon:hover {
+      opacity: 1;
+    }
+    .ytpc-switch {
+      position: relative;
+      display: inline-block;
+      width: 44px;
+      height: 24px;
+      flex-shrink: 0;
+    }
+    .ytpc-switch input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+    }
+    .ytpc-slider {
+      position: absolute;
+      cursor: pointer;
+      top: 0; left: 0; right: 0; bottom: 0;
+      background-color: #55555c;
+      transition: 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+      border-radius: 24px;
+    }
+    .ytpc-slider:before {
+      position: absolute;
+      content: "";
+      height: 18px;
+      width: 18px;
+      left: 3px;
+      bottom: 3px;
+      background-color: white;
+      transition: 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+      border-radius: 50%;
+      box-shadow: 0 1px 4px rgba(0,0,0,0.3);
+    }
+    .ytpc-switch input:checked + .ytpc-slider {
+      background: linear-gradient(135deg, #ff1a1a 0%, #cc0000 100%);
+    }
+    .ytpc-switch input:checked + .ytpc-slider:before {
+      transform: translateX(20px);
+    }
+
+    /* Dashboard & Console */
+    .ytpc-dashboard {
+      border-radius: 14px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .ytpc-dashboard-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .ytpc-dash-right {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .ytpc-clear-btn {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 3px 8px;
+      border-radius: 6px;
+      border: none;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      transition: background 0.15s;
+    }
+    .ytpc-progress-track {
+      width: 100%;
+      height: 9px;
+      background: rgba(128,128,128,0.2);
+      border-radius: 6px;
+      overflow: hidden;
+      position: relative;
+    }
+    .ytpc-progress-fill {
+      width: 0%;
+      height: 100%;
+      background: linear-gradient(90deg, #ff1a1a 0%, #ff4d4d 50%, #ff0000 100%);
+      border-radius: 6px;
+      transition: width 0.3s ease;
+      position: relative;
+    }
+    .ytpc-progress-fill.active {
+      background-image: linear-gradient(
+        45deg,
+        rgba(255, 255, 255, 0.2) 25%,
+        transparent 25%,
+        transparent 50%,
+        rgba(255, 255, 255, 0.2) 50%,
+        rgba(255, 255, 255, 0.2) 75%,
+        transparent 75%,
+        transparent
+      );
+      background-size: 24px 24px;
+      animation: ytpc-shimmer 2s linear infinite;
+    }
+    .ytpc-stats-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 600;
+      opacity: 0.9;
+    }
+    .ytpc-status-count {
+      color: #ff0000;
+    }
+    .ytpc-status-state {
+      font-weight: 500;
+    }
+    .ytpc-status-eta {
+      font-weight: 600;
+      letter-spacing: 0.2px;
+    }
+    .ytpc-log-console {
+      height: 90px;
+      min-height: 70px;
+      border-radius: 10px;
+      padding: 9px 12px;
+      font-family: 'SF Mono', 'Consolas', 'Courier New', monospace;
+      font-size: 11px;
+      line-height: 1.55;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .ytpc-log-console::-webkit-scrollbar {
+      width: 6px;
+    }
+    .ytpc-log-console::-webkit-scrollbar-thumb {
+      background: rgba(128,128,128,0.3);
+      border-radius: 3px;
+    }
+    .ytpc-log-line {
+      display: flex;
+      align-items: flex-start;
+      gap: 7px;
+      word-break: break-all;
+    }
+    .ytpc-log-time {
+      opacity: 0.5;
+      font-size: 10px;
+      flex-shrink: 0;
+    }
+    .ytpc-log-icon {
+      flex-shrink: 0;
+    }
+    .ytpc-log-msg {
+      flex: 1;
+    }
+
+    /* Resize Handle */
+    .ytpc-resize-handle {
+      position: absolute;
+      right: 4px;
+      bottom: 4px;
+      width: 14px;
+      height: 14px;
+      pointer-events: none;
+      opacity: 0.4;
+    }
+
+    /* Minimized Floating Pill */
+    #ytpc-minimized-pill {
+      position: fixed;
+      top: 60px;
+      right: 24px;
+      z-index: 9999;
+      padding: 8px 14px;
+      border-radius: 24px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+      font-family: 'YouTube Sans', Roboto, sans-serif;
+      font-size: 13px;
+      font-weight: 600;
+      user-select: none;
+      transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s ease;
+      animation: ytpc-pillIn 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    #ytpc-minimized-pill.ytpc-dark {
+      background: linear-gradient(180deg, #24242a 0%, #1c1c22 100%);
+      color: #ffffff;
+      border: 1px solid rgba(255,255,255,0.12);
+      box-shadow: 0 6px 20px rgba(0,0,0,0.5);
+    }
+    #ytpc-minimized-pill.ytpc-light {
+      background: linear-gradient(180deg, #ffffff 0%, #f4f5f8 100%);
+      color: #0f0f0f;
+      border: 1px solid rgba(0,0,0,0.1);
+      box-shadow: 0 6px 20px rgba(0,0,0,0.12);
+    }
+    #ytpc-minimized-pill:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 8px 24px rgba(255,0,0,0.35);
+    }
+    #ytpc-minimized-pill:active {
+      transform: scale(0.97);
+    }
+  `;
+  document.head.appendChild(styleSheet);
+}
+
+// Stepper input factory
+function createStepperField(labelText, id, value, min, max, unitText, step = 1, onValueChange = null) {
+  const field = document.createElement('div');
+  field.className = 'ytpc-field';
+
+  const header = document.createElement('div');
+  header.className = 'ytpc-field-header';
+
+  const label = document.createElement('span');
+  label.className = 'ytpc-field-label';
+  label.textContent = labelText;
+
+  const unitBadge = document.createElement('span');
+  unitBadge.className = 'ytpc-unit-badge';
+  unitBadge.textContent = unitText;
+
+  header.appendChild(label);
+  header.appendChild(unitBadge);
+
+  const box = document.createElement('div');
+  box.className = 'ytpc-stepper-box';
+
+  const minusBtn = document.createElement('button');
+  minusBtn.type = 'button';
+  minusBtn.className = 'ytpc-step-btn';
+  minusBtn.innerHTML = sanitizeHTML('&minus;');
+  minusBtn.title = 'Decrease';
+
+  const input = document.createElement('input');
+  input.type = 'number';
+  input.id = id;
+  input.className = 'ytpc-stepper-input';
+  input.value = value;
+  input.min = min;
+  input.max = max;
+  input.step = step;
+
+  const plusBtn = document.createElement('button');
+  plusBtn.type = 'button';
+  plusBtn.className = 'ytpc-step-btn';
+  plusBtn.innerHTML = sanitizeHTML('+');
+  plusBtn.title = 'Increase';
+
+  minusBtn.addEventListener('click', () => {
+    let currentVal = parseInt(input.value, 10) || min;
+    currentVal = Math.max(min, currentVal - step);
+    input.value = currentVal;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    updateConfigFromInputs();
+    if (onValueChange) onValueChange(currentVal);
+  });
+
+  plusBtn.addEventListener('click', () => {
+    let currentVal = parseInt(input.value, 10) || min;
+    currentVal = Math.min(max, currentVal + step);
+    input.value = currentVal;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    updateConfigFromInputs();
+    if (onValueChange) onValueChange(currentVal);
+  });
+
+  input.addEventListener('input', () => {
+    updateConfigFromInputs();
+    if (onValueChange) onValueChange(parseInt(input.value, 10) || min);
+  });
+
+  box.appendChild(minusBtn);
+  box.appendChild(input);
+  box.appendChild(plusBtn);
+
+  field.appendChild(header);
+  field.appendChild(box);
+  return field;
+}
+
+// Modern Switch factory
+function createToggleRow(labelText, id, checked, tooltipText = null) {
+  const row = document.createElement('div');
+  row.className = 'ytpc-toggle-row';
+
+  const infoWrap = document.createElement('div');
+  infoWrap.className = 'ytpc-toggle-info';
+
+  const label = document.createElement('label');
+  label.htmlFor = id;
+  label.className = 'ytpc-toggle-label';
+  label.textContent = labelText;
+  infoWrap.appendChild(label);
+
+  if (tooltipText) {
+    const tip = document.createElement('span');
+    tip.className = 'ytpc-tooltip-icon';
+    tip.innerHTML = sanitizeHTML('ℹ️');
+    tip.title = tooltipText;
+    infoWrap.appendChild(tip);
+  }
+
+  const switchLabel = document.createElement('label');
+  switchLabel.className = 'ytpc-switch';
+
+  const checkbox = document.createElement('input');
+  checkbox.type = 'checkbox';
+  checkbox.id = id;
+  checkbox.checked = checked;
+
+  const slider = document.createElement('span');
+  slider.className = 'ytpc-slider';
+
+  checkbox.addEventListener('change', () => {
+    updateConfigFromInputs();
+  });
+
+  switchLabel.appendChild(checkbox);
+  switchLabel.appendChild(slider);
+
+  row.appendChild(infoWrap);
+  row.appendChild(switchLabel);
+  return row;
+}
+
+// Simplified ETA formatter (Without seconds, e.g. ~5 min or < 1 min)
+function formatETA(totalSeconds) {
+  if (totalSeconds === null || totalSeconds === undefined || isNaN(totalSeconds) || !isFinite(totalSeconds) || totalSeconds < 0) {
+    return '--';
+  }
+  const sec = Math.round(totalSeconds);
+  if (sec < 60) {
+    return '< 1 min';
+  }
+  const hours = Math.floor(sec / 3600);
+  const minutes = Math.round((sec % 3600) / 60);
+
+  if (hours > 0) {
+    return `~${hours}h ${minutes > 0 ? minutes + ' min' : ''}`.trim();
+  }
+  return `~${minutes} min`;
+}
+
+// Dynamic ETA calculation
+function calculateETA() {
+  if (!state.startTime || state.deletedCount === 0) return 'Estimating...';
+
+  const elapsedSec = (Date.now() - state.startTime) / 1000;
+  const avgSecPerVideo = elapsedSec / state.deletedCount;
+  const remainingVideos = Math.max(0, config.maxDelete - state.deletedCount);
+
+  if (remainingVideos === 0) return '0 min';
+
+  const remainingSeconds = remainingVideos * avgSecPerVideo;
+  return formatETA(remainingSeconds);
+}
+
+// Overall duration formatter for session summary
+function formatSessionDuration(totalSeconds) {
+  const sec = Math.round(totalSeconds);
+  const minutes = Math.floor(sec / 60);
+  const seconds = sec % 60;
+  if (minutes > 0) {
+    return `${minutes}m ${seconds}s`;
+  }
+  return `${seconds}s`;
+}
+
+// Log line helper for the integrated dashboard console
+function addLogLine(text, icon = 'ℹ️') {
+  const consoleEl = document.getElementById('ytpc-active-log');
+  if (!consoleEl) return;
+
+  const line = document.createElement('div');
+  line.className = 'ytpc-log-line';
+  const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  line.innerHTML = sanitizeHTML(`
+    <span class="ytpc-log-time">[${time}]</span>
+    <span class="ytpc-log-icon">${icon}</span>
+    <span class="ytpc-log-msg">${text}</span>
+  `);
+
+  consoleEl.appendChild(line);
+  consoleEl.scrollTop = consoleEl.scrollHeight;
+
+  // Keep max 100 lines to prevent DOM bloat
+  while (consoleEl.children.length > 100) {
+    consoleEl.removeChild(consoleEl.firstChild);
+  }
+}
+
+function clearLogConsole() {
+  const consoleEl = document.getElementById('ytpc-active-log');
+  if (!consoleEl) return;
+  consoleEl.innerHTML = '';
+  addLogLine("Console cleared.", "🧹");
+}
+
+// Create Main Floating Window
 function createFloatingUI() {
   const existingUI = document.getElementById("yt-playlist-cleaner-ui");
   if (existingUI) {
     return {
-      progressBar: existingUI.querySelector(".progress-fill"),
-      statusText: existingUI.querySelector(".status-text"),
-      countdownText: existingUI.querySelector(".countdown-text")
+      progressBar: existingUI.querySelector(".ytpc-progress-fill"),
+      statusCount: existingUI.querySelector(".ytpc-status-count"),
+      statusState: existingUI.querySelector(".ytpc-status-state"),
+      statusEta: existingUI.querySelector(".ytpc-status-eta")
     };
   }
 
+  ensureMasterStyles();
+
+  // Restore saved position or default
+  let savedPos = { top: '60px', right: '24px' };
+  try {
+    const pos = JSON.parse(localStorage.getItem('ytPlaylistCleanerPos'));
+    if (pos && pos.top && pos.left) {
+      savedPos = { top: pos.top + 'px', left: pos.left + 'px', right: 'auto' };
+    }
+  } catch (e) {}
+
+  const isDark = getEffectiveThemeIsDark();
+  const isExpanded = Boolean(config.advancedExpanded);
+
   const floatingUI = document.createElement("div");
   floatingUI.id = "yt-playlist-cleaner-ui";
-  floatingUI.style.cssText = `
-    position: fixed;
-    top: 20px;
-    right: 20px;
-    background: linear-gradient(145deg, #ffffff 0%, #f8f9fa 100%);
-    border: none;
-    border-radius: 16px;
-    padding: 0;
-    z-index: 9999;
-    box-shadow: 0 8px 32px rgba(0,0,0,0.12), 0 2px 8px rgba(0,0,0,0.08);
-    width: 360px;
-    min-width: 320px;
-    max-height: 85vh;
-    display: flex;
-    flex-direction: column;
-    font-family: 'YouTube Sans', 'Roboto', -apple-system, BlinkMacSystemFont, sans-serif;
-    transition: box-shadow 0.3s ease, transform 0.2s ease;
-    overflow: hidden;
-  `;
+  floatingUI.className = `${isDark ? "ytpc-dark" : "ytpc-light"} ${isExpanded ? "ytpc-expanded" : "ytpc-compact"}`;
+  floatingUI.style.top = savedPos.top;
+  if (savedPos.left) floatingUI.style.left = savedPos.left;
+  if (savedPos.right) floatingUI.style.right = savedPos.right;
 
-  floatingUI.addEventListener('mouseenter', () => {
-    if (config.darkMode) {
-      floatingUI.style.boxShadow = '0 16px 48px rgba(255,0,0,0.2), 0 8px 24px rgba(0,0,0,0.4)';
-    } else {
-      floatingUI.style.boxShadow = '0 16px 48px rgba(255,0,0,0.15), 0 8px 24px rgba(0,0,0,0.12)';
-    }
-    floatingUI.style.transform = 'translateY(-2px)';
-  });
-
-  floatingUI.addEventListener('mouseleave', () => {
-    if (config.darkMode) {
-      floatingUI.style.boxShadow = '0 8px 32px rgba(0,0,0,0.4), 0 0 0 1px rgba(255,255,255,0.05)';
-    } else {
-      floatingUI.style.boxShadow = '0 8px 32px rgba(0,0,0,0.12), 0 2px 8px rgba(0,0,0,0.08)';
-    }
-    floatingUI.style.transform = 'translateY(0)';
-  });
-
+  // Header
   const header = document.createElement("div");
-  header.style.cssText = `
-    display: flex;
-    align-items: center;
-    padding: 14px 16px;
-    background: linear-gradient(135deg, #ff0000 0%, #cc0000 50%, #ff3333 100%);
-    background-size: 200% 200%;
-    animation: gradientShift 8s ease infinite;
-    cursor: move;
-    border-radius: 16px 16px 0 0;
-    flex-shrink: 0;
-  `;
+  header.className = "ytpc-header";
 
-  const styleSheet = document.createElement('style');
-  styleSheet.textContent = `
-    @keyframes gradientShift {
-      0% { background-position: 0% 50%; }
-      50% { background-position: 100% 50%; }
-      100% { background-position: 0% 50%; }
-    }
-    @keyframes pulse {
-      0%, 100% { opacity: 1; }
-      50% { opacity: 0.7; }
-    }
-    @keyframes slideIn {
-      from { transform: translateX(20px); opacity: 0; }
-      to { transform: translateX(0); opacity: 1; }
-    }
-    @keyframes fadeOut {
-      from { transform: translateX(0); opacity: 1; }
-      to { transform: translateX(20px); opacity: 0; }
-    }
-    @keyframes shrink {
-      from { transform: scaleX(1); }
-      to { transform: scaleX(0); }
-    }
-  `;
-  document.head.appendChild(styleSheet);
+  const brand = document.createElement("div");
+  brand.className = "ytpc-brand";
 
-  const icon = document.createElement("div");
-  icon.innerHTML = sanitizeHTML(`<svg width="22" height="22" viewBox="0 0 24 24"><path fill="#ffffff" d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm5 11H7v-2h10v2z"/></svg>`);
-  icon.style.cssText = `display: flex; align-items: center; filter: drop-shadow(0 1px 2px rgba(0,0,0,0.2));`;
+  const logo = document.createElement("div");
+  logo.className = "ytpc-logo-icon";
+  logo.innerHTML = sanitizeHTML(`
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="white">
+      <path d="M8 5v14l11-7z"/>
+    </svg>
+  `);
 
   const title = document.createElement("h3");
+  title.className = "ytpc-title";
   title.textContent = "YT Playlist Cleaner";
-  title.style.cssText = `margin: 0 0 0 10px; font-size: 15px; font-weight: 600; color: #ffffff; letter-spacing: 0.3px; text-shadow: 0 1px 2px rgba(0,0,0,0.2);`;
 
-  const statusBadge = document.createElement("span");
+  const statusBadge = document.createElement("div");
   statusBadge.id = "cleaner-status-badge";
-  statusBadge.textContent = "Ready";
-  statusBadge.style.cssText = `
-    margin-left: auto;
-    padding: 4px 10px;
-    background: rgba(255,255,255,0.25);
-    border-radius: 12px;
-    font-size: 10px;
-    font-weight: 600;
-    color: #ffffff;
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
-  `;
+  statusBadge.className = "ytpc-status-badge";
+  statusBadge.innerHTML = sanitizeHTML(`<span class="ytpc-status-dot"></span><span class="ytpc-badge-text">READY</span>`);
+
+  brand.appendChild(logo);
+  brand.appendChild(title);
+  brand.appendChild(statusBadge);
+
+  const controls = document.createElement("div");
+  controls.className = "ytpc-header-controls";
 
   const darkModeToggle = document.createElement("button");
   darkModeToggle.id = "dark-mode-toggle";
-  darkModeToggle.innerHTML = sanitizeHTML('🌙');
-  darkModeToggle.title = "Toggle Dark Mode";
-  darkModeToggle.style.cssText = `
-    margin-left: 8px;
-    padding: 4px 8px;
-    background: rgba(255,255,255,0.2);
-    border: 1px solid rgba(255,255,255,0.3);
-    border-radius: 8px;
-    cursor: pointer;
-    font-size: 14px;
-    transition: all 0.2s ease;
-  `;
+  darkModeToggle.className = "ytpc-icon-btn";
+  darkModeToggle.innerHTML = sanitizeHTML(isDark ? '☀️' : '🌙');
+  darkModeToggle.title = `Theme: ${config.themeMode} (Click to toggle)`;
 
   darkModeToggle.addEventListener('click', (e) => {
     e.stopPropagation();
-    config.darkMode = !config.darkMode;
-    darkModeToggle.innerHTML = sanitizeHTML(config.darkMode ? '☀️' : '🌙');
+    const currentlyDark = getEffectiveThemeIsDark();
+    config.themeMode = currentlyDark ? 'light' : 'dark';
     updateTheme();
   });
 
-  header.appendChild(icon);
-  header.appendChild(title);
-  header.appendChild(statusBadge);
-  header.appendChild(darkModeToggle);
+  const minBtn = document.createElement("button");
+  minBtn.className = "ytpc-icon-btn";
+  minBtn.innerHTML = sanitizeHTML('—');
+  minBtn.title = "Minimize to Floating Dock";
+  minBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    minimizeUI();
+  });
+
+  const dotsWrap = document.createElement("div");
+  dotsWrap.className = "ytpc-window-dots";
+
+  const closeDot = document.createElement("button");
+  closeDot.className = "ytpc-dot-btn ytpc-dot-close";
+  closeDot.title = "Hide Cleaner";
+  closeDot.addEventListener('click', (e) => {
+    e.stopPropagation();
+    floatingUI.style.display = 'none';
+    config.minimized = true;
+    saveConfig();
+    showMinimizedPill();
+  });
+
+  dotsWrap.appendChild(closeDot);
+
+  controls.appendChild(darkModeToggle);
+  controls.appendChild(minBtn);
+  controls.appendChild(dotsWrap);
+
+  header.appendChild(brand);
+  header.appendChild(controls);
   floatingUI.appendChild(header);
 
-  const content = document.createElement("div");
-  content.id = "cleaner-content";
-  content.style.cssText = `
-    padding: 20px;
-    overflow-y: auto;
-    flex: 1;
-    max-height: calc(85vh - 60px);
-  `;
+  // Body container
+  const body = document.createElement("div");
+  body.className = "ytpc-body";
 
-  const minDelayContainer = createInputContainer("Min Delay (s):", "minDelay", "number", config.minDelay, 1, 60);
-  const maxDelayContainer = createInputContainer("Max Delay (s):", "maxDelay", "number", config.maxDelay, 1, 60);
-  const maxDeleteContainer = createInputContainer("Max videos to delete:", "maxDelete", "number", config.maxDelete, 1, 1000);
-  const pauseAfterContainer = createInputContainer("Pause after (videos):", "pauseAfter", "number", config.pauseAfter, 1, 1000);
+  // Grid container: holds Basic Controls + Advanced Filters
+  const grid = document.createElement("div");
+  grid.className = "ytpc-grid";
 
-  const deleteButton = createButton("▶ Start Deleting", "#ff0000", true);
-  const pauseResumeButton = createButton("⏸ Pause", "#606060", false);
-  pauseResumeButton.id = "pause-resume-btn";
+  // --- CARD 1: Basic Controls ---
+  const basicCard = document.createElement("div");
+  basicCard.className = "ytpc-card";
 
-  const advancedOptionsToggle = createButton("⚙ Advanced Options", "transparent", false, true);
-  advancedOptionsToggle.style.color = "#065fd4";
-  advancedOptionsToggle.style.border = "1px solid #e0e0e0";
+  const basicHeader = document.createElement("div");
+  basicHeader.className = "ytpc-card-header";
+  basicHeader.innerHTML = sanitizeHTML(`<div class="ytpc-card-title">⚡ Basic Controls</div>`);
+  basicCard.appendChild(basicHeader);
 
-  const advancedOptions = createAdvancedOptions();
-  advancedOptions.style.display = "none";
+  // Helper to update the target count "Deleted: 0 / X" live
+  const updateTargetCountLive = (val) => {
+    const countEl = document.querySelector(".ytpc-status-count");
+    if (countEl) countEl.textContent = `Deleted: ${state.deletedCount} / ${val}`;
+  };
 
-  const progressContainer = document.createElement("div");
-  progressContainer.style.cssText = `margin-top: 16px; padding-top: 16px; border-top: 1px solid #e8e8e8;`;
+  const minDelayField = createStepperField("Min Delay", "minDelay", config.minDelay, 1, 60, "sec");
+  const maxDelayField = createStepperField("Max Delay", "maxDelay", config.maxDelay, 1, 60, "sec");
+  const maxDeleteField = createStepperField("Max Videos to Delete", "maxDelete", config.maxDelete, 1, 1000, "qty", 10, updateTargetCountLive);
+  const pauseAfterField = createStepperField("Pause After", "pauseAfter", config.pauseAfter, 1, 1000, "videos", 10);
 
-  const progressBar = document.createElement("div");
-  progressBar.style.cssText = `width: 100%; height: 8px; background: #e8e8e8; border-radius: 4px; overflow: hidden; position: relative;`;
+  // Action Buttons Row (Start / Pause / Resume / Stop)
+  const actionsRow = document.createElement("div");
+  actionsRow.className = "ytpc-actions-row";
+
+  const mainActionBtn = document.createElement("button");
+  mainActionBtn.id = "main-action-btn";
+  mainActionBtn.className = "ytpc-btn-primary";
+  mainActionBtn.innerHTML = sanitizeHTML(`<span>▶</span> <span>Start Deleting</span>`);
+
+  const stopBtn = document.createElement("button");
+  stopBtn.id = "stop-action-btn";
+  stopBtn.className = "ytpc-btn-stop";
+  stopBtn.innerHTML = sanitizeHTML(`<span>■</span> <span>Stop</span>`);
+  stopBtn.style.display = "none"; // Hidden initially
+
+  actionsRow.appendChild(mainActionBtn);
+  actionsRow.appendChild(stopBtn);
+
+  basicCard.appendChild(minDelayField);
+  basicCard.appendChild(maxDelayField);
+  basicCard.appendChild(maxDeleteField);
+  basicCard.appendChild(pauseAfterField);
+  basicCard.appendChild(actionsRow);
+
+  // --- CARD 2: Advanced Filters (Revealed in expanded mode) ---
+  const advCard = document.createElement("div");
+  advCard.className = "ytpc-card ytpc-adv-card";
+
+  const advHeader = document.createElement("div");
+  advHeader.className = "ytpc-card-header";
+  advHeader.innerHTML = sanitizeHTML(`
+    <div class="ytpc-card-title">⚙️ Advanced Filters</div>
+    <span style="font-size: 11px; opacity: 0.6; cursor: pointer;" title="Collapse Advanced Filters">✕ Close</span>
+  `);
+  advCard.appendChild(advHeader);
+
+  // Clicking "✕ Close" in the card header collapses back to compact mode
+  advHeader.querySelector('span').addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleAdvancedExpansion(false);
+  });
+
+  const thresholdField = createStepperField("Threshold %", "threshold", config.threshold, 0, 100, "%", 5);
+  const pauseDurationField = createStepperField("Pause Duration", "pauseDuration", config.pauseDuration, 1, 3600, "sec", 5);
+  const autoScrollField = createStepperField("Auto-Scroll Every", "autoScrollEvery", config.autoScrollEvery, 1, 500, "videos", 5);
+  const olderThanField = createStepperField("Delete Older Than (0 = Off)", "deleteOlderThanDays", config.deleteOlderThanDays, 0, 9999, "days", 10);
+
+  const shuffleToggle = createToggleRow("Shuffle delete order", "shuffleDelete", config.shuffleDelete);
+  const unavailableToggle = createToggleRow(
+    "Delete only unavailable (private/deleted)",
+    "onlyUnavailable",
+    config.onlyUnavailable,
+    'Ensure you clicked (⋮) in the playlist sidebar and selected "Show unavailable videos"!'
+  );
+
+  advCard.appendChild(thresholdField);
+  advCard.appendChild(pauseDurationField);
+  advCard.appendChild(autoScrollField);
+  advCard.appendChild(olderThanField);
+  advCard.appendChild(shuffleToggle);
+  advCard.appendChild(unavailableToggle);
+
+  grid.appendChild(basicCard);
+  grid.appendChild(advCard);
+  body.appendChild(grid);
+
+  // --- Expand / Collapse Button Bar for Compact Mode ---
+  const advToggleBar = document.createElement("div");
+  advToggleBar.className = "ytpc-adv-toggle-bar";
+  advToggleBar.innerHTML = sanitizeHTML(`
+    <span>⚙️ Advanced Filters</span>
+    <span class="ytpc-adv-chevron">▾</span>
+  `);
+  advToggleBar.title = "Click to toggle advanced filters & dashboard size";
+  advToggleBar.addEventListener('click', () => {
+    toggleAdvancedExpansion(!config.advancedExpanded);
+  });
+  body.appendChild(advToggleBar);
+
+  // --- CARD 3: Active Log / Progress Dashboard ---
+  const dashboardCard = document.createElement("div");
+  dashboardCard.className = "ytpc-dashboard";
+
+  const dashHeader = document.createElement("div");
+  dashHeader.className = "ytpc-dashboard-header";
+
+  const dashTitle = document.createElement("div");
+  dashTitle.className = "ytpc-card-title";
+  dashTitle.textContent = "📊 Active Dashboard";
+
+  const dashRight = document.createElement("div");
+  dashRight.className = "ytpc-dash-right";
+
+  const clearBtn = document.createElement("button");
+  clearBtn.className = "ytpc-clear-btn";
+  clearBtn.innerHTML = sanitizeHTML(`<span>🧹</span> <span>Clear</span>`);
+  clearBtn.title = "Clear log output";
+  clearBtn.addEventListener('click', clearLogConsole);
+
+  const progressPercent = document.createElement("div");
+  progressPercent.id = "ytpc-progress-percent";
+  progressPercent.style.cssText = "font-size: 12px; font-weight: 700; color: #ff0000;";
+  progressPercent.textContent = "Progress: 0%";
+
+  dashRight.appendChild(clearBtn);
+  dashRight.appendChild(progressPercent);
+
+  dashHeader.appendChild(dashTitle);
+  dashHeader.appendChild(dashRight);
+
+  const progressTrack = document.createElement("div");
+  progressTrack.className = "ytpc-progress-track";
 
   const progressFill = document.createElement("div");
-  progressFill.className = "progress-fill";
-  progressFill.style.cssText = `width: 0%; height: 100%; background: linear-gradient(90deg, #ff0000 0%, #ff4444 100%); border-radius: 4px; transition: width 0.3s ease;`;
-  progressBar.appendChild(progressFill);
+  progressFill.className = "ytpc-progress-fill";
+  progressTrack.appendChild(progressFill);
 
-  const statusText = document.createElement("div");
-  statusText.className = "status-text";
-  statusText.style.cssText = `margin-top: 10px; font-size: 13px; color: #606060; font-weight: 500;`;
+  const statsRow = document.createElement("div");
+  statsRow.className = "ytpc-stats-row";
 
-  const countdownText = document.createElement("div");
-  countdownText.className = "countdown-text";
-  countdownText.style.cssText = `margin-top: 6px; font-size: 12px; color: #909090;`;
+  const statusCount = document.createElement("span");
+  statusCount.className = "ytpc-status-count";
+  statusCount.textContent = `Deleted: 0 / ${config.maxDelete}`;
 
-  progressContainer.appendChild(progressBar);
-  progressContainer.appendChild(statusText);
-  progressContainer.appendChild(countdownText);
+  const statusState = document.createElement("span");
+  statusState.className = "ytpc-status-state";
+  statusState.textContent = "Ready to proceed";
 
-  content.appendChild(minDelayContainer);
-  content.appendChild(maxDelayContainer);
-  content.appendChild(maxDeleteContainer);
-  content.appendChild(pauseAfterContainer);
-  content.appendChild(deleteButton);
-  content.appendChild(pauseResumeButton);
-  content.appendChild(advancedOptionsToggle);
-  content.appendChild(advancedOptions);
-  content.appendChild(progressContainer);
-  floatingUI.appendChild(content);
+  const statusEta = document.createElement("span");
+  statusEta.className = "ytpc-status-eta";
+  statusEta.textContent = "Estimated Time: --";
+
+  statsRow.appendChild(statusCount);
+  statsRow.appendChild(statusState);
+  statsRow.appendChild(statusEta);
+
+  const logConsole = document.createElement("div");
+  logConsole.id = "ytpc-active-log";
+  logConsole.className = "ytpc-log-console";
+
+  dashboardCard.appendChild(dashHeader);
+  dashboardCard.appendChild(progressTrack);
+  dashboardCard.appendChild(statsRow);
+  dashboardCard.appendChild(logConsole);
+
+  body.appendChild(dashboardCard);
+  floatingUI.appendChild(body);
+
+  // Resize indicator in corner
+  const resizeHandle = document.createElement("div");
+  resizeHandle.className = "ytpc-resize-handle";
+  resizeHandle.innerHTML = sanitizeHTML(`
+    <svg width="10" height="10" viewBox="0 0 10 10" fill="currentColor">
+      <circle cx="8" cy="8" r="1.5"/>
+      <circle cx="4" cy="8" r="1.5"/>
+      <circle cx="8" cy="4" r="1.5"/>
+    </svg>
+  `);
+  floatingUI.appendChild(resizeHandle);
+
   document.body.appendChild(floatingUI);
 
-  deleteButton.addEventListener("click", function () {
-    updateConfigFromInputs();
-    const badge = document.getElementById("cleaner-status-badge");
-    if (badge) {
-      badge.textContent = "Running";
-      badge.style.background = "rgba(46, 204, 113, 0.3)";
-    }
-    cleanse(progressFill, statusText, countdownText);
-  });
+  // Function to toggle between compact and expanded dashboard
+  function toggleAdvancedExpansion(expand) {
+    config.advancedExpanded = expand;
+    saveConfig();
 
-  pauseResumeButton.addEventListener("click", function () {
-    state.isPaused = !state.isPaused;
-    const badge = document.getElementById("cleaner-status-badge");
-    if (state.isPaused) {
-      pauseResumeButton.innerHTML = sanitizeHTML("▶ Resume");
-      pauseResumeButton.style.background = "#2ecc71";
-      if (badge) {
-        badge.textContent = "Paused";
-        badge.style.background = "rgba(243, 156, 18, 0.3)";
-      }
-      state.pauseNotificationId = showPersistentNotification('⏸ Deletion paused. Click Resume to continue.', 'warning');
+    if (expand) {
+      floatingUI.classList.remove("ytpc-compact");
+      floatingUI.classList.add("ytpc-expanded");
+      advToggleBar.style.display = "none";
     } else {
-      pauseResumeButton.innerHTML = sanitizeHTML("⏸ Pause");
-      pauseResumeButton.style.background = "#606060";
-      if (badge) {
-        badge.textContent = "Running";
-        badge.style.background = "rgba(46, 204, 113, 0.3)";
-      }
+      floatingUI.classList.remove("ytpc-expanded");
+      floatingUI.classList.add("ytpc-compact");
+      advToggleBar.style.display = "flex";
+    }
+  }
+
+  // Set initial toggle bar visibility
+  if (isExpanded) {
+    advToggleBar.style.display = "none";
+  }
+
+  // Initial console greeting
+  addLogLine("Ready for action. Set options and click 'Start Deleting'.", "🔍");
+  addLogLine("Awaiting deletion sequence...", "⏳");
+
+  // State machine helper for action buttons: 'ready' | 'running' | 'paused'
+  function setActionButtonsState(mode) {
+    if (mode === 'running') {
+      mainActionBtn.innerHTML = sanitizeHTML(`<span>⏸</span> <span>Pause</span>`);
+      mainActionBtn.className = "ytpc-btn-primary is-pause";
+      stopBtn.style.display = "inline-flex";
+    } else if (mode === 'paused') {
+      mainActionBtn.innerHTML = sanitizeHTML(`<span>▶</span> <span>Resume</span>`);
+      mainActionBtn.className = "ytpc-btn-primary is-resume";
+      stopBtn.style.display = "inline-flex";
+    } else {
+      // 'ready'
+      mainActionBtn.innerHTML = sanitizeHTML(`<span>▶</span> <span>Start Deleting</span>`);
+      mainActionBtn.className = "ytpc-btn-primary";
+      stopBtn.style.display = "none";
+    }
+  }
+
+  // Main Action Button (Start -> Pause -> Resume)
+  mainActionBtn.addEventListener("click", function () {
+    if (state.pauseState === 'running' && !state.isPaused && !state.isStopped && state.startTime) {
+      // Currently running -> pause
+      state.isPaused = true;
+      setActionButtonsState('paused');
+      setUIStatus("paused", "PAUSED");
+      progressFill.classList.remove('active');
+      statusState.textContent = "Paused";
+      addLogLine("Deletion paused by user.", "⏸");
+      state.pauseNotificationId = showPersistentNotification('⏸ Deletion paused. Click Resume to continue.', 'warning');
+    } else if (state.isPaused) {
+      // Currently paused -> resume
+      state.isPaused = false;
+      setActionButtonsState('running');
+      setUIStatus("running", "RUNNING");
+      progressFill.classList.add('active');
+      statusState.textContent = "Cleaning...";
+      addLogLine("Deletion resumed.", "▶");
       removePersistentNotification(state.pauseNotificationId);
       state.pauseNotificationId = null;
+    } else {
+      // Currently idle / ready -> Start Deleting!
+      updateConfigFromInputs();
+      // Ensure target count "Deleted: 0 / X" is immediately updated with the current maxDelete value!
+      statusCount.textContent = `Deleted: 0 / ${config.maxDelete}`;
+
+      state.isStopped = false;
+      state.isPaused = false;
+      setActionButtonsState('running');
+      setUIStatus("running", "RUNNING");
+      progressFill.classList.add('active');
+
+      cleanse(progressFill, statusCount, statusState, statusEta, setActionButtonsState);
     }
-    originalLog(`Pause state changed: ${state.isPaused}`);
   });
 
-  advancedOptionsToggle.addEventListener("click", function () {
-    advancedOptions.style.display = advancedOptions.style.display === "none" ? "block" : "none";
+  // Stop Button
+  stopBtn.addEventListener("click", function () {
+    state.isStopped = true;
+    state.isPaused = false;
+    state.pauseState = 'stopped';
+
+    setActionButtonsState('ready');
+    setUIStatus("ready", "READY");
+    progressFill.classList.remove('active');
+    statusState.textContent = "Stopped";
+    statusEta.textContent = "Estimated Time: --";
+
+    addLogLine("Deletion stopped by user.", "■");
+    removePersistentNotification(state.pauseNotificationId);
+    state.pauseNotificationId = null;
   });
 
   makeDraggable(floatingUI, header);
-  floatingUI.progressFill = progressFill;
+  observeSizeChanges(floatingUI);
 
-  return { progressBar: progressFill, statusText, countdownText };
+  updateTheme();
+
+  return { progressBar: progressFill, statusCount, statusState, statusEta };
 }
 
+// Observe resize and persist dimensions
+function observeSizeChanges(element) {
+  let resizeTimeout = null;
+  const resizeObserver = new ResizeObserver((entries) => {
+    for (const entry of entries) {
+      clearTimeout(resizeTimeout);
+      resizeTimeout = setTimeout(() => {
+        const width = Math.round(entry.contentRect.width);
+        const height = Math.round(entry.contentRect.height);
+        if (width > 300) {
+          localStorage.setItem('ytPlaylistCleanerSize', JSON.stringify({ width, height }));
+        }
+      }, 400);
+    }
+  });
+  resizeObserver.observe(element);
+}
+
+// Minimize UI logic
+function minimizeUI() {
+  const ui = document.getElementById("yt-playlist-cleaner-ui");
+  if (ui) ui.style.display = "none";
+  config.minimized = true;
+  saveConfig();
+  showMinimizedPill();
+}
+
+function showMinimizedPill() {
+  if (document.getElementById("ytpc-minimized-pill")) return;
+
+  const isDark = getEffectiveThemeIsDark();
+  const pill = document.createElement("div");
+  pill.id = "ytpc-minimized-pill";
+  pill.className = isDark ? "ytpc-dark" : "ytpc-light";
+  pill.style.top = "60px";
+  pill.style.right = "24px";
+  pill.innerHTML = sanitizeHTML(`
+    <span style="color:#ff0000; font-size:15px; display:flex; align-items:center;">▶</span>
+    <span>YT Cleaner</span>
+    <span style="font-size:11px; opacity:0.75; font-weight:500;">[Ouvrir]</span>
+  `);
+
+  pill.addEventListener("click", () => {
+    pill.remove();
+    config.minimized = false;
+    saveConfig();
+    const ui = document.getElementById("yt-playlist-cleaner-ui");
+    if (ui) {
+      ui.style.display = "flex";
+      updateTheme();
+    }
+  });
+
+  document.body.appendChild(pill);
+}
+
+// Draggable window implementation
 function makeDraggable(element, handle) {
   let pos1 = 0, pos2 = 0, pos3 = 0, pos4 = 0;
   handle.addEventListener('mousedown', dragMouseDown);
 
   function dragMouseDown(e) {
-    if (e.target.closest('button, input, select, a')) return;
+    if (e.target.closest('button, input, select, a, .ytpc-switch, .ytpc-adv-toggle-bar')) return;
     e.preventDefault();
     pos3 = e.clientX;
     pos4 = e.clientY;
@@ -472,8 +1663,15 @@ function makeDraggable(element, handle) {
     pos2 = pos4 - e.clientY;
     pos3 = e.clientX;
     pos4 = e.clientY;
-    element.style.top = (element.offsetTop - pos2) + "px";
-    element.style.left = (element.offsetLeft - pos1) + "px";
+
+    const newTop = Math.max(10, element.offsetTop - pos2);
+    const newLeft = Math.max(10, element.offsetLeft - pos1);
+
+    element.style.top = newTop + "px";
+    element.style.left = newLeft + "px";
+    element.style.right = 'auto';
+
+    localStorage.setItem('ytPlaylistCleanerPos', JSON.stringify({ top: newTop, left: newLeft }));
   }
 
   function closeDragElement() {
@@ -482,136 +1680,43 @@ function makeDraggable(element, handle) {
   }
 }
 
-function createAdvancedOptions() {
-  const container = document.createElement("div");
-  container.style.marginTop = "10px";
-  container.style.padding = "10px";
-  container.style.border = "1px solid #ccc";
-  container.style.borderRadius = "5px";
+// Status badge helper
+function setUIStatus(type, label) {
+  const badge = document.getElementById("cleaner-status-badge");
+  if (!badge) return;
 
-  const thresholdContainer = createInputContainer("Threshold %:", "threshold", "number", config.threshold, 0, 100);
-  const pauseDurationContainer = createInputContainer("Pause duration (s):", "pauseDuration", "number", config.pauseDuration, 1, 3600);
-  const autoScrollContainer = createInputContainer("Auto-scroll every (videos):", "autoScrollEvery", "number", config.autoScrollEvery, 1, 1000);
-  const ageFilterContainer = createInputContainer("Delete videos older than (days, 0=off):", "deleteOlderThanDays", "number", config.deleteOlderThanDays, 0, 9999);
-  const shuffleDeleteCheckbox = createCheckbox("Shuffle delete order", "shuffleDelete", config.shuffleDelete);
-  const onlyUnavailableCheckbox = createCheckbox("Delete only unavailable videos (deleted/private)", "onlyUnavailable", config.onlyUnavailable);
+  badge.className = `ytpc-status-badge ${type}`;
+  const textEl = badge.querySelector('.ytpc-badge-text');
+  if (textEl) textEl.textContent = label;
 
-  const tooltipWrapper = document.createElement("span");
-  tooltipWrapper.style.cssText = `position: relative; display: inline-block; margin-left: 6px; cursor: help;`;
-  tooltipWrapper.innerHTML = sanitizeHTML('ℹ️');
-  tooltipWrapper.title = 'You must click the 3-dots button (⋮) in the playlist sidebar and select "Show unavailable videos" for this to work!';
-
-  onlyUnavailableCheckbox.appendChild(tooltipWrapper);
-  container.appendChild(thresholdContainer);
-  container.appendChild(pauseDurationContainer);
-  container.appendChild(autoScrollContainer);
-  container.appendChild(ageFilterContainer);
-  container.appendChild(shuffleDeleteCheckbox);
-  container.appendChild(onlyUnavailableCheckbox);
-  return container;
+  if (type === 'running') {
+    badge.style.color = '#ff4444';
+    badge.style.background = 'rgba(255, 68, 68, 0.15)';
+  } else if (type === 'paused') {
+    badge.style.color = '#f39c12';
+    badge.style.background = 'rgba(243, 156, 18, 0.15)';
+  } else if (type === 'done') {
+    badge.style.color = '#2ecc71';
+    badge.style.background = 'rgba(46, 204, 113, 0.15)';
+  } else {
+    badge.style.color = '#2ecc71';
+    badge.style.background = 'rgba(46, 204, 113, 0.15)';
+  }
 }
 
-function createInputContainer(labelText, id, type, value, min, max) {
-  const container = document.createElement("div");
-  container.style.cssText = `margin-bottom: 16px; position: relative;`;
-
-  const label = document.createElement("label");
-  label.textContent = labelText;
-  label.style.cssText = `display: block; margin-bottom: 6px; font-size: 14px; color: #606060; font-weight: 500;`;
-
-  const input = document.createElement("input");
-  input.type = type;
-  input.id = id;
-  input.className = `cleaner-input cleaner-input-${id}`;
-  input.value = value;
-  input.min = min;
-  input.max = max;
-  input.style.cssText = `
-    width: 100%;
-    padding: 8px 12px;
-    border: 1px solid #e0e0e0;
-    border-radius: 8px;
-    font-size: 14px;
-    transition: border-color 0.2s, box-shadow 0.2s;
-    box-sizing: border-box;
-    outline: none;
-  `;
-
-  input.addEventListener('focus', () => {
-    input.style.borderColor = '#065fd4';
-    input.style.boxShadow = '0 0 0 2px rgba(6, 95, 212, 0.15)';
-  });
-  input.addEventListener('blur', () => {
-    input.style.borderColor = config.darkMode ? '#404040' : '#e0e0e0';
-    input.style.boxShadow = 'none';
-  });
-
-  container.appendChild(label);
-  container.appendChild(input);
-  return container;
-}
-
-function createCheckbox(labelText, id, checked) {
-  const container = document.createElement("div");
-  container.style.marginBottom = "10px";
-  const checkbox = document.createElement("input");
-  checkbox.type = "checkbox";
-  checkbox.id = id;
-  checkbox.checked = checked;
-  const label = document.createElement("label");
-  label.textContent = labelText;
-  label.style.marginLeft = "5px";
-  container.appendChild(checkbox);
-  container.appendChild(label);
-  return container;
-}
-
-function createButton(text, bgColor, isPrimary = false, isOutline = false) {
-  const button = document.createElement("button");
-  button.innerHTML = sanitizeHTML(text);
-  button.style.cssText = `
-    padding: ${isPrimary ? '12px 24px' : '10px 16px'};
-    background: ${isOutline ? 'transparent' : bgColor};
-    color: ${isOutline ? bgColor : 'white'};
-    border: ${isOutline ? '1px solid currentColor' : 'none'};
-    border-radius: 20px;
-    cursor: pointer;
-    font-size: ${isPrimary ? '14px' : '13px'};
-    font-weight: 500;
-    margin-right: 10px;
-    margin-bottom: 12px;
-    transition: all 0.2s ease;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-  `;
-
-  button.addEventListener('mouseenter', () => {
-    button.style.transform = 'translateY(-1px)';
-    button.style.boxShadow = '0 4px 12px rgba(0,0,0,0.15)';
-    if (!isOutline) button.style.filter = 'brightness(1.1)';
-  });
-  button.addEventListener('mouseleave', () => {
-    button.style.transform = 'translateY(0)';
-    button.style.boxShadow = 'none';
-    button.style.filter = 'none';
-  });
-
-  return button;
-}
-
+// Read inputs and save config
 function updateConfigFromInputs() {
   const thresholdEl = document.getElementById("threshold");
   if (thresholdEl) config.threshold = parseInt(thresholdEl.value, 10) || 0;
 
   const minDelayEl = document.getElementById("minDelay");
-  if (minDelayEl) config.minDelay = parseInt(minDelayEl.value, 10) || 3;
+  if (minDelayEl) config.minDelay = parseInt(minDelayEl.value, 10) || 2;
 
   const maxDelayEl = document.getElementById("maxDelay");
-  if (maxDelayEl) config.maxDelay = parseInt(maxDelayEl.value, 10) || 7;
+  if (maxDelayEl) config.maxDelay = parseInt(maxDelayEl.value, 10) || 12;
 
   const maxDeleteEl = document.getElementById("maxDelete");
-  if (maxDeleteEl) config.maxDelete = parseInt(maxDeleteEl.value, 10) || 200;
+  if (maxDeleteEl) config.maxDelete = parseInt(maxDeleteEl.value, 10) || 400;
 
   const pauseAfterEl = document.getElementById("pauseAfter");
   if (pauseAfterEl) config.pauseAfter = parseInt(pauseAfterEl.value, 10) || 100;
@@ -620,7 +1725,7 @@ function updateConfigFromInputs() {
   if (pauseDurationEl) config.pauseDuration = parseInt(pauseDurationEl.value, 10) || 60;
 
   const autoScrollEveryEl = document.getElementById("autoScrollEvery");
-  if (autoScrollEveryEl) config.autoScrollEvery = parseInt(autoScrollEveryEl.value, 10) || 10;
+  if (autoScrollEveryEl) config.autoScrollEvery = parseInt(autoScrollEveryEl.value, 10) || 25;
 
   const shuffleDeleteEl = document.getElementById("shuffleDelete");
   if (shuffleDeleteEl) config.shuffleDelete = shuffleDeleteEl.checked;
@@ -634,6 +1739,7 @@ function updateConfigFromInputs() {
   saveConfig();
 }
 
+// Video retrieval iterator
 function* getVideos() {
   const videoSelector = "ytd-playlist-video-renderer:not([data-ytpc-skipped='true'])";
   let videos = Array.from(document.querySelectorAll(videoSelector));
@@ -717,11 +1823,16 @@ function shuffleArray(array) {
   return array;
 }
 
-async function cleanse(progressBar, statusText, countdownText) {
-  originalLog("Cleansing...");
+// Cleanse process
+async function cleanse(progressBar, statusCount, statusState, statusEta, setActionButtonsState) {
+  originalLog("[YT Playlist Cleaner] Cleansing started...");
+  addLogLine(`Starting pass: target limit = ${config.maxDelete} videos.`, "🚀");
+  if (statusState) statusState.textContent = "Scanning...";
+
   document.querySelectorAll("ytd-playlist-video-renderer[data-ytpc-skipped='true']").forEach(el => {
     delete el.dataset.ytpcSkipped;
   });
+
   state.deletedCount = 0;
   state.skippedCount = 0;
   state.totalVideos = Array.from(getVideos()).length;
@@ -729,23 +1840,42 @@ async function cleanse(progressBar, statusText, countdownText) {
   state.startTime = Date.now();
   state.pauseState = 'running';
   state.isAutoPaused = false;
+  state.isStopped = false;
 
   progressBar.style.width = '0%';
+  const percentEl = document.getElementById('ytpc-progress-percent');
+  if (percentEl) percentEl.textContent = 'Progress: 0%';
 
-  await autoScroll();
-  originalLog("Initial scroll completed. Waiting for 5 seconds...");
-  await countdown(5, countdownText);
+  // Initial Auto-Scroll Optimization:
+  // If "Delete only unavailable" is NOT checked, do only ONE single quick scroll!
+  if (!config.onlyUnavailable) {
+    addLogLine("Initial quick scroll...", "📜");
+    await autoScroll(true);
+  } else {
+    addLogLine("Deep scan for unavailable videos...", "🔍");
+    await autoScroll(false);
+  }
+
+  if (state.isStopped) {
+    setActionButtonsState('ready');
+    return;
+  }
+
+  addLogLine("Cooldown for 3 seconds before first action...", "⏳");
+  await countdown(3, statusEta, "Cooldown");
 
   let emptyPasses = 0;
   const MAX_EMPTY_PASSES = 3;
 
-  while (state.deletedCount < config.maxDelete) {
+  while (state.deletedCount < config.maxDelete && !state.isStopped) {
     let processedAny = false;
     let batchSize = 0;
 
     for (const video of getVideos()) {
+      if (state.isStopped) break;
+
       if (state.deletedCount >= config.maxDelete) {
-        originalLog(`[state] Reached maxDelete limit (${config.maxDelete}), stopping`);
+        addLogLine(`Target limit reached (${config.maxDelete} videos). Stopping pass.`, "🏁");
         break;
       }
       processedAny = true;
@@ -755,172 +1885,181 @@ async function cleanse(progressBar, statusText, countdownText) {
         batchSize = 0;
       }
 
-      while (state.isPaused) {
+      while (state.isPaused && !state.isStopped) {
         if (state.pauseState !== 'pausing') {
           state.pauseState = 'pausing';
-          originalLog(`[state] pausing → User paused deletion`);
         }
-        await sleep(1000);
+        await sleep(500);
       }
+
+      if (state.isStopped) break;
 
       if (state.pauseState === 'pausing') {
-        state.pauseState = 'resuming';
-        originalLog(`[state] resuming → User resumed deletion`);
         state.pauseState = 'running';
-        originalLog(`[state] running → Continuing deletion (deleted: ${state.deletedCount}/${config.maxDelete})`);
       }
 
-      originalLog(`${video.title} (${video.progress}%)`);
       state.currentVideo++;
+      if (statusState) statusState.textContent = "Processing...";
 
       const meetsThreshold = video.progress >= config.threshold;
       const meetsUnavailableFilter = !config.onlyUnavailable || video.isUnavailable;
       const meetsAgeFilter = isVideoOldEnough(video);
 
       if (meetsThreshold && meetsUnavailableFilter && meetsAgeFilter) {
-        originalLog(" Deleting...");
-        const deleteSuccess = await retry(() => deleteVideo(video, countdownText));
+        const deleteSuccess = await retry(() => deleteVideo(video, statusEta));
+        if (state.isStopped) break;
+
         if (deleteSuccess) {
           state.deletedCount++;
           state.consecutiveErrors = 0;
+          addLogLine(`Deleted: "${video.title.substring(0, 42)}..." (${video.progress}% watched)`, "✓");
         } else {
           video.container.dataset.ytpcSkipped = 'true';
+          addLogLine(`Skipped (button error): "${video.title.substring(0, 35)}..."`, "✗");
         }
 
+        // Live simplified ETA update
+        if (statusEta) statusEta.textContent = `ETA: ${calculateETA()}`;
+
+        // Auto-pause interval
         if (state.deletedCount % config.pauseAfter === 0 && state.deletedCount < config.maxDelete) {
-          state.pauseState = 'pausing';
-          state.isAutoPaused = true;
-          originalLog(`[state] pausing → Auto-pause triggered after ${config.pauseAfter} videos`);
           state.pauseState = 'waiting';
-          originalLog(`[state] waiting → Pausing for ${config.pauseDuration} seconds...`);
-          await countdown(config.pauseDuration, countdownText);
-          state.pauseState = 'resuming';
-          state.isAutoPaused = false;
-          originalLog(`[state] resuming → Pause duration complete, continuing deletion`);
+          if (statusState) statusState.textContent = "Auto-pause break";
+          addLogLine(`Auto-pause: resting for ${config.pauseDuration}s after ${config.pauseAfter} videos...`, "☕");
+          await countdown(config.pauseDuration, statusEta, "Auto-pause");
+          if (state.isStopped) break;
           state.pauseState = 'running';
-          originalLog(`[state] running → Resuming (deleted: ${state.deletedCount}/${config.maxDelete}, remaining videos in queue)`);
+          if (statusState) statusState.textContent = "Resuming...";
+          addLogLine("Resuming deletion queue...", "▶");
         }
 
+        // Auto-scroll interval
         if (state.deletedCount % config.autoScrollEvery === 0) {
-          await autoScroll();
+          addLogLine(`Auto-scrolling to fetch additional videos...`, "📜");
+          await autoScroll(true);
         }
       } else {
         state.skippedCount++;
+        video.container.dataset.ytpcSkipped = 'true';
         let skipReason = [];
-        if (!meetsThreshold) skipReason.push(`threshold not met`);
+        if (!meetsThreshold) skipReason.push(`<${config.threshold}% watched`);
         if (!meetsUnavailableFilter) skipReason.push('not unavailable');
         if (!meetsAgeFilter) skipReason.push(`too recent`);
-        originalLog(` Skipping "${video.title.substring(0, 30)}...": ${skipReason.join(', ')}`);
-        video.container.dataset.ytpcSkipped = 'true';
+        addLogLine(`Skipped: "${video.title.substring(0, 32)}..." (${skipReason.join(', ')})`, "⏭️");
       }
 
-      const progressPercent = (state.deletedCount / config.maxDelete) * 100;
-      progressBar.style.width = `${Math.min(progressPercent, 100)}%`;
-      statusText.textContent = `Deleted: ${state.deletedCount} / ${config.maxDelete} target`;
+      // Update progress bar & counts
+      const progressPercent = Math.min(Math.round((state.deletedCount / config.maxDelete) * 100), 100);
+      progressBar.style.width = `${progressPercent}%`;
+      if (percentEl) percentEl.textContent = `Progress: ${progressPercent}%`;
+      if (statusCount) statusCount.textContent = `Deleted: ${state.deletedCount} / ${config.maxDelete}`;
     }
 
-    if (state.deletedCount >= config.maxDelete) break;
+    if (state.isStopped || state.deletedCount >= config.maxDelete) break;
 
     if (!processedAny) {
       emptyPasses++;
-      originalLog(`[state] No videos found in pass (attempt ${emptyPasses}/${MAX_EMPTY_PASSES}). Scrolling to load more...`);
+      addLogLine(`No visible items left in current view (pass ${emptyPasses}/${MAX_EMPTY_PASSES}). Scrolling...`, "🔍");
       if (emptyPasses >= MAX_EMPTY_PASSES) {
-        originalLog(`[state] No more videos available after ${MAX_EMPTY_PASSES} attempts. Stopping.`);
+        addLogLine("No additional videos available in playlist. Stopping.", "🏁");
         break;
       }
     } else {
       emptyPasses = 0;
     }
 
-    await autoScroll();
-    originalLog(`[state] Re-scanning for more videos (deleted so far: ${state.deletedCount}/${config.maxDelete})...`);
+    await autoScroll(true);
     await sleep(2000);
   }
 
-  if (state.skippedCount > 0) {
-    originalLog(`[summary] Skipped ${state.skippedCount} videos that didn't match criteria`);
+  progressBar.classList.remove('active');
+
+  if (state.isStopped) {
+    if (statusState) statusState.textContent = "Stopped";
+    if (statusEta) statusEta.textContent = "Estimated Time: --";
+    setActionButtonsState('ready');
+    return;
   }
 
-  state.pauseState = 'running';
-  const badge = document.getElementById("cleaner-status-badge");
-  if (badge) {
-    badge.textContent = "Done";
-    badge.style.background = "rgba(46, 204, 113, 0.3)";
-  }
-
+  setUIStatus("done", "DONE");
+  setActionButtonsState('ready');
   const endTime = Date.now();
   const duration = Math.round((endTime - state.startTime) / 1000);
-  originalLog(`Done! Deleted ${state.deletedCount} videos in ${duration} seconds`);
-  statusText.textContent = `✓ Finished: ${state.deletedCount}/${config.maxDelete} videos deleted`;
+
+  if (statusState) statusState.textContent = "Finished!";
+  if (statusEta) statusEta.textContent = `Total Time: ${formatSessionDuration(duration)}`;
+
+  addLogLine(`Done! Deleted ${state.deletedCount} videos in ${formatSessionDuration(duration)}. (Skipped: ${state.skippedCount})`, "🎉");
+
+  const avgSpeed = state.deletedCount > 0 ? (duration / state.deletedCount).toFixed(1) : 0;
+  addLogLine(`Session stats: avg ${avgSpeed}s per deleted video.`, "📈");
+
   showSummaryNotification(state.totalVideos, state.deletedCount, state.skippedCount, duration);
   updateStatistics(state.deletedCount, duration);
 }
 
+// Delete video via YouTube menu
 async function deleteVideo(video, countdownText) {
   let success = false;
   try {
     if (!video.menuButton) {
-      originalLog(` ✗ Menu button not found for: "${video.title.substring(0, 50)}"`);
       state.consecutiveErrors++;
       return false;
     }
 
     video.menuButton.click();
     const popup = await waitForElement("ytd-menu-popup-renderer", 5000);
-    await sleep(500);
+    await sleep(400);
 
     const menuItems = Array.from(popup.querySelectorAll("ytd-menu-service-item-renderer"));
-    const deleteButton = menuItems.find((item) => {
+    const deleteBtn = menuItems.find((item) => {
       const text = item.textContent.toLowerCase().trim();
       return Object.values(deleteButtonTexts).flat().some(buttonText =>
         text.includes(buttonText.toLowerCase())
       );
     });
 
-    if (deleteButton) {
-      deleteButton.click();
+    if (deleteBtn) {
+      deleteBtn.click();
       state.consecutiveErrors = 0;
       success = true;
-      originalLog(` ✓ Removed: "${video.title.substring(0, 50)}"`);
     } else {
       state.consecutiveErrors++;
-      originalLog(` ✗ Delete button not found for: "${video.title.substring(0, 50)}"`);
       if (state.consecutiveErrors >= 3) {
         const waitTime = Math.min(30 * state.consecutiveErrors, 300);
-        showNotification(`⚠ ${state.consecutiveErrors} consecutive errors. Cooling down ${waitTime}s...`, 'warning');
-        await countdown(waitTime, countdownText);
+        addLogLine(`Multiple errors encountered. Cooling down ${waitTime}s...`, "⚠️");
+        await countdown(waitTime, countdownText, "Error cooldown");
       }
-      throw new Error(`Delete button not found (consecutive errors: ${state.consecutiveErrors})`);
+      throw new Error(`Delete button not found`);
     }
   } catch (error) {
     state.lastErrorTime = Date.now();
-    if (error.message.includes('not found within')) {
-      originalLog(` ✗ Menu popup timed out for: "${video.title.substring(0, 50)}"`);
-      state.consecutiveErrors++;
-    } else if (!error.message.includes('Delete button not found')) {
-      originalLog(` ✗ Unexpected error: ${error.message}`);
-      state.consecutiveErrors++;
-    }
+    state.consecutiveErrors++;
   }
 
   const randomDelay = Math.floor(Math.random() * (config.maxDelay - config.minDelay + 1)) + config.minDelay;
-  await countdown(randomDelay, countdownText);
+  await countdown(randomDelay, countdownText, "Next in");
   return success;
 }
 
-const autoScroll = async () => {
-  const scrollStep = window.innerHeight;
+// Optimized autoScroll: singlePass = true performs a single smooth scroll down & back up
+const autoScroll = async (singlePass = false) => {
+  if (singlePass) {
+    const scrollTarget = Math.min(window.innerHeight * 2, document.documentElement.scrollHeight);
+    window.scrollTo({ top: scrollTarget, behavior: 'smooth' });
+    await sleep(600);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    await sleep(800);
+    return;
+  }
+
   let lastScroll = -1;
   let stableScrolls = 0;
   let attempts = 0;
-  const maxAttempts = 10;
+  const maxAttempts = 8;
 
   while (stableScrolls < 2 && attempts < maxAttempts) {
-    const maxScroll = Math.max(
-      document.documentElement.scrollHeight,
-      document.body.scrollHeight
-    );
-
+    const maxScroll = Math.max(document.documentElement.scrollHeight, document.body.scrollHeight);
     if (lastScroll === maxScroll) {
       stableScrolls++;
     } else {
@@ -934,44 +2073,39 @@ const autoScroll = async () => {
   }
 
   window.scrollTo({ top: 0, behavior: 'smooth' });
-  await sleep(2000);
+  await sleep(1500);
 };
 
-async function countdown(seconds, countdownText) {
+async function countdown(seconds, countdownText, label = "Next in") {
   if (!countdownText) return;
   for (let i = seconds; i > 0; i--) {
-    countdownText.textContent = `Next action in: ${i} seconds`;
+    if (state.isStopped) break;
+    const etaStr = calculateETA();
+    countdownText.textContent = `${label}: ${i}s (ETA: ${etaStr})`;
     await sleep(1000);
   }
-  countdownText.textContent = '';
+  if (!state.isStopped) {
+    countdownText.textContent = `ETA: ${calculateETA()}`;
+  }
 }
 
 function showSummaryNotification(totalProcessed, deleted, skipped, duration) {
-  const message = `
-    Summary:
-    Total videos processed: ${totalProcessed}
-    Deleted: ${deleted}
-    Skipped: ${skipped}
-    Time taken: ${duration} seconds
-  `;
-  showNotification(message, 'info', 10000);
+  const message = `Done! Processed: ${totalProcessed} | Deleted: ${deleted} | Skipped: ${skipped} | Time: ${formatSessionDuration(duration)}`;
+  showNotification(message, 'success', 8000);
 }
 
 function createNotificationContainer() {
-  const container = document.createElement('div');
-  container.id = 'yt-cleanser-notifications';
-  container.style.cssText = `
-    position: fixed;
-    bottom: 20px;
-    right: 20px;
-    width: 320px;
-    z-index: 10000;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
+  const container = document.getElementById('yt-cleanser-notifications');
+  if (container) return container;
+
+  const newContainer = document.createElement('div');
+  newContainer.id = 'yt-cleanser-notifications';
+  newContainer.style.cssText = `
+    position: fixed; bottom: 20px; right: 20px; width: 340px; z-index: 10000;
+    display: flex; flex-direction: column; gap: 8px; pointer-events: none;
   `;
-  document.body.appendChild(container);
-  return container;
+  document.body.appendChild(newContainer);
+  return newContainer;
 }
 
 let persistentNotificationCounter = 0;
@@ -981,16 +2115,9 @@ function showPersistentNotification(message, type = 'info') {
   const notification = document.createElement('div');
   notification.id = id;
   notification.style.cssText = `
-    padding: 16px;
-    margin-bottom: 8px;
-    border-radius: 12px;
-    color: #fff;
-    font-size: 14px;
-    box-shadow: 0 4px 15px rgba(0,0,0,0.2);
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    animation: slideIn 0.3s forwards;
+    padding: 14px 18px; border-radius: 12px; color: #fff; font-size: 13.5px;
+    box-shadow: 0 6px 20px rgba(0,0,0,0.25); display: flex; align-items: center; gap: 10px;
+    pointer-events: auto; font-family: 'YouTube Sans', Roboto, sans-serif;
   `;
 
   const colors = {
@@ -1000,17 +2127,8 @@ function showPersistentNotification(message, type = 'info') {
     success: 'rgba(46, 204, 113, 0.95)'
   };
   notification.style.backgroundColor = colors[type];
+  notification.innerHTML = sanitizeHTML(message);
 
-  const icon = document.createElement('div');
-  icon.innerHTML = sanitizeHTML(getNotificationIcon(type));
-  icon.style.flexShrink = '0';
-
-  const messageContainer = document.createElement('div');
-  messageContainer.style.flex = '1';
-  messageContainer.innerHTML = sanitizeHTML(message);
-
-  notification.appendChild(icon);
-  notification.appendChild(messageContainer);
   container.appendChild(notification);
   return id;
 }
@@ -1020,8 +2138,7 @@ function removePersistentNotification(id) {
   const notification = document.getElementById(id);
   if (notification) {
     notification.style.opacity = '0';
-    notification.style.transform = 'translateX(20px)';
-    setTimeout(() => notification.remove(), 300);
+    setTimeout(() => notification.remove(), 250);
   }
 }
 
@@ -1032,19 +2149,10 @@ function showNotification(message, type = 'info', duration = 5000) {
   const container = document.getElementById('yt-cleanser-notifications') || createNotificationContainer();
   const notification = document.createElement('div');
   notification.style.cssText = `
-    padding: 16px;
-    margin-bottom: 8px;
-    border-radius: 12px;
-    color: #fff;
-    font-size: 14px;
-    box-shadow: 0 4px 15px rgba(0,0,0,0.2);
-    opacity: 0;
-    transform: translateX(20px);
-    transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    animation: slideIn 0.3s forwards, fadeOut 0.3s ${duration - 300}ms forwards;
+    padding: 14px 18px; border-radius: 12px; color: #fff; font-size: 13.5px;
+    box-shadow: 0 6px 20px rgba(0,0,0,0.25); display: flex; align-items: center; gap: 10px;
+    pointer-events: auto; font-family: 'YouTube Sans', Roboto, sans-serif;
+    transition: opacity 0.3s;
   `;
 
   const colors = {
@@ -1054,115 +2162,42 @@ function showNotification(message, type = 'info', duration = 5000) {
     success: 'rgba(46, 204, 113, 0.95)'
   };
   notification.style.backgroundColor = colors[type];
+  notification.innerHTML = sanitizeHTML(message);
 
-  const icon = document.createElement('div');
-  icon.innerHTML = sanitizeHTML(getNotificationIcon(type));
-  icon.style.flexShrink = '0';
-
-  const messageContainer = document.createElement('div');
-  messageContainer.style.flex = '1';
-  messageContainer.innerHTML = sanitizeHTML(message);
-
-  const closeButton = document.createElement('button');
-  closeButton.innerHTML = sanitizeHTML('×');
-  closeButton.style.cssText = `
-    background: none;
-    border: none;
-    color: white;
-    font-size: 20px;
-    cursor: pointer;
-    padding: 0 4px;
-    opacity: 0.7;
-    transition: opacity 0.2s;
-  `;
-  closeButton.addEventListener('click', () => {
-    notification.style.opacity = '0';
-    notification.style.transform = 'translateX(20px)';
-    setTimeout(() => notification.remove(), 300);
-  });
-
-  notification.appendChild(icon);
-  notification.appendChild(messageContainer);
-  notification.appendChild(closeButton);
   container.appendChild(notification);
-
   isShowingNotification = true;
   setTimeout(() => {
-    notification.remove();
-    isShowingNotification = false;
+    notification.style.opacity = '0';
+    setTimeout(() => {
+      notification.remove();
+      isShowingNotification = false;
+    }, 300);
   }, duration);
 }
 
-function getNotificationIcon(type) {
-  const icons = {
-    info: `<svg width="16" height="16" viewBox="0 0 24 24" fill="white"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></svg>`,
-    warning: `<svg width="16" height="16" viewBox="0 0 24 24" fill="white"><path d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z"/></svg>`,
-    error: `<svg width="16" height="16" viewBox="0 0 24 24" fill="white"><path d="M12 2C6.47 2 2 6.47 2 12s4.47 10 10 10 10-4.47 10-10S17.53 2 12 2zm5 13.59L15.59 17 12 13.41 8.41 17 7 15.59 10.59 12 7 8.41 8.41 7 12 10.59 15.59 7 17 8.41 13.41 12 17 15.59z"/></svg>`,
-    success: `<svg width="16" height="16" viewBox="0 0 24 24" fill="white"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg>`
-  };
-  return icons[type] || icons.info;
-}
-
+// Synchronize Theme
 function updateTheme() {
   const ui = document.getElementById("yt-playlist-cleaner-ui");
-  const content = document.getElementById("cleaner-content");
-  if (!ui) return;
+  const darkModeToggle = document.getElementById("dark-mode-toggle");
+  const pill = document.getElementById("ytpc-minimized-pill");
+  const isDark = getEffectiveThemeIsDark();
 
-  if (config.darkMode) {
-    ui.style.background = 'linear-gradient(145deg, #1a1a1a 0%, #222222 100%)';
-    ui.style.boxShadow = '0 8px 32px rgba(0,0,0,0.4), 0 0 0 1px rgba(255,255,255,0.05)';
-    if (content) content.style.background = '#1a1a1a';
-
-    ui.querySelectorAll('input').forEach(input => {
-      input.style.background = '#2a2a2a';
-      input.style.color = '#ffffff';
-      input.style.border = '1px solid #404040';
-    });
-    ui.querySelectorAll('label').forEach(label => {
-      label.style.color = '#b0b0b0';
-    });
-
-    const statusText = ui.querySelector('.status-text');
-    if (statusText) statusText.style.color = '#b0b0b0';
-    const countdownText = ui.querySelector('.countdown-text');
-    if (countdownText) countdownText.style.color = '#808080';
-
-    const progressBar = ui.querySelector('.progress-fill')?.parentElement;
-    if (progressBar) progressBar.style.background = '#333333';
-
-    const advOptions = ui.querySelector('div[style*="border: 1px solid"]');
-    if (advOptions) {
-      advOptions.style.borderColor = '#404040';
-      advOptions.style.background = '#222222';
-    }
-  } else {
-    ui.style.background = 'linear-gradient(145deg, #ffffff 0%, #f8f9fa 100%)';
-    ui.style.boxShadow = '0 8px 32px rgba(0,0,0,0.12), 0 2px 8px rgba(0,0,0,0.08)';
-    if (content) content.style.background = 'transparent';
-
-    ui.querySelectorAll('input').forEach(input => {
-      input.style.background = '#ffffff';
-      input.style.color = '#030303';
-      input.style.border = '1px solid #e0e0e0';
-    });
-    ui.querySelectorAll('label').forEach(label => {
-      label.style.color = '#606060';
-    });
-
-    const statusText = ui.querySelector('.status-text');
-    if (statusText) statusText.style.color = '#606060';
-    const countdownText = ui.querySelector('.countdown-text');
-    if (countdownText) countdownText.style.color = '#909090';
-
-    const progressBar = ui.querySelector('.progress-fill')?.parentElement;
-    if (progressBar) progressBar.style.background = '#e8e8e8';
-
-    const advOptions = ui.querySelector('div[style*="border: 1px solid"]');
-    if (advOptions) {
-      advOptions.style.borderColor = '#ccc';
-      advOptions.style.background = 'transparent';
-    }
+  if (ui) {
+    ui.classList.toggle('ytpc-dark', isDark);
+    ui.classList.toggle('ytpc-light', !isDark);
   }
+
+  if (darkModeToggle) {
+    darkModeToggle.innerHTML = sanitizeHTML(isDark ? '☀️' : '🌙');
+    const label = config.themeMode === 'auto' ? 'Auto (YouTube)' : (isDark ? 'Dark' : 'Light');
+    darkModeToggle.title = `Theme: ${label} (Click to toggle)`;
+  }
+
+  if (pill) {
+    pill.classList.toggle('ytpc-dark', isDark);
+    pill.classList.toggle('ytpc-light', !isDark);
+  }
+
   saveConfig();
 }
 
@@ -1173,24 +2208,29 @@ function saveConfig() {
 function loadConfig() {
   const savedConfig = localStorage.getItem('ytPlaylistCleanerConfig');
   if (savedConfig) {
-    config = { ...config, ...JSON.parse(savedConfig) };
+    try {
+      const parsed = JSON.parse(savedConfig);
+      config = { ...config, ...parsed };
+      // Migration: Ensure themeMode is set to 'auto' if user only had legacy boolean darkMode
+      if (!parsed.themeMode) {
+        config.themeMode = 'auto';
+      }
+    } catch (e) {
+      originalError('Error parsing saved config:', e);
+    }
+  } else {
+    config.themeMode = 'auto';
   }
 }
 
-loadConfig();
-
 async function retry(operation, maxAttempts = 3, delay = 1000) {
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    if (state.isStopped) return false;
     try {
       return await operation();
     } catch (error) {
-      if (attempt === maxAttempts) {
-        originalLog(`[retry] All ${maxAttempts} attempts failed: ${error.message}`);
-        return false;
-      }
-      const backoffDelay = delay * attempt;
-      originalLog(`[retry] Attempt ${attempt}/${maxAttempts} failed: ${error.message}. Retrying in ${backoffDelay}ms...`);
-      await sleep(backoffDelay);
+      if (attempt === maxAttempts) return false;
+      await sleep(delay * attempt);
     }
   }
 }
@@ -1206,8 +2246,54 @@ function updateStatistics(deletedCount, duration) {
   localStorage.setItem('ytPlaylistCleanerStats', JSON.stringify(stats));
 }
 
+// Handle YouTube SPA transitions robustly
+function handlePageNavigation() {
+  const onPlaylist = isPlaylistPage();
+  const ui = document.getElementById("yt-playlist-cleaner-ui");
+  const pill = document.getElementById("ytpc-minimized-pill");
+
+  if (onPlaylist) {
+    if (!ui) {
+      initializeScript();
+    } else {
+      if (!config.minimized) {
+        ui.style.display = "flex";
+      } else {
+        if (!pill) showMinimizedPill();
+        else pill.style.display = "flex";
+      }
+      updateTheme();
+    }
+  } else {
+    // Left playlist page: IMMEDIATELY hide both main UI and minimized pill
+    if (ui) {
+      ui.style.display = "none";
+      if (state.pauseState === 'running' && !state.isPaused && !state.isStopped) {
+        state.isPaused = true;
+        state.pauseState = 'pausing';
+        originalLog('[YT Playlist Cleaner] Left playlist page. Deletion safely paused.');
+        setUIStatus("paused", "PAUSED");
+        const mainBtn = document.getElementById("main-action-btn");
+        if (mainBtn) {
+          mainBtn.innerHTML = sanitizeHTML(`<span>▶</span> <span>Resume</span>`);
+          mainBtn.className = "ytpc-btn-primary is-resume";
+        }
+      }
+    }
+    if (pill) {
+      pill.style.display = "none";
+    }
+  }
+}
+
+// Initial script initialization
 async function initializeScript() {
+  if (!isPlaylistPage()) return;
+
   if (document.getElementById("yt-playlist-cleaner-ui")) {
+    const existing = document.getElementById("yt-playlist-cleaner-ui");
+    if (!config.minimized) existing.style.display = "flex";
+    updateTheme();
     return;
   }
 
@@ -1224,22 +2310,55 @@ async function initializeScript() {
       }, 100);
     });
 
-    await sleep(3000);
-    const { progressBar, statusText, countdownText } = createFloatingUI();
-    originalLog('UI initialized');
+    await sleep(1000);
+    if (!isPlaylistPage()) return;
 
-    if (config.firstTimeMessage === true) {
-      originalLog('Showing welcome popup');
-      showFirstTimeMessage();
-      config.firstTimeMessage = false;
-      saveConfig();
-      originalLog('Welcome popup shown and config updated');
+    if (config.minimized) {
+      showMinimizedPill();
+    } else {
+      createFloatingUI();
     }
+    originalLog('Modern UI initialized');
   } catch (error) {
-    originalLog('Error during initialization:', error);
+    originalError('Error during initialization:', error);
   }
 }
 
+// SPA listeners on document and window
+document.addEventListener('yt-navigate-finish', handlePageNavigation);
+document.addEventListener('yt-page-data-updated', handlePageNavigation);
+window.addEventListener('popstate', handlePageNavigation);
+
+// Active URL surveillance fallback (checking every 300ms)
+let currentHref = window.location.href;
+setInterval(() => {
+  if (window.location.href !== currentHref) {
+    currentHref = window.location.href;
+    handlePageNavigation();
+  }
+}, 300);
+
+// Observe YouTube native dark attribute changes on both documentElement and ytd-app
+const themeObserver = new MutationObserver(() => {
+  if (config.themeMode === 'auto') {
+    updateTheme();
+  }
+});
+themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['dark'] });
+
+const observeYtdAppTheme = () => {
+  const ytdApp = document.querySelector('ytd-app');
+  if (ytdApp) {
+    themeObserver.observe(ytdApp, { attributes: true, attributeFilter: ['dark'] });
+  }
+};
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', observeYtdAppTheme);
+} else {
+  observeYtdAppTheme();
+}
+
+// Boot script
 if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', initializeScript);
 } else {

@@ -10,9 +10,11 @@ The development of this script was inspired by [@colejd's work](https://gist.git
 
 This script has been further optimised with the help of Antigravity.
 
-## Screenshot
+## Screenshots
 
-![image](https://github.com/user-attachments/assets/93373b7a-6087-4336-b87d-86066c73c498)
+<img src="https://github.com/user-attachments/assets/348a708c-cb9a-4eea-8816-75ab63e19053" />
+<img src="https://github.com/user-attachments/assets/3b44752c-b433-4556-9006-23cc40e4b7c1" />
+
 
 ## Installation
 

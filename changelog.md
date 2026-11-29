@@ -3,6 +3,27 @@
 All notable changes to the script are documented in this file.
 Dates use the format YYYY-MM-DD.
 
+## [3.0.0] - 2026-11-29
+### ✨ Added
+- **Compact & Expandable Dashboard UI**: Opens in a compact single-column layout by default and smoothly expands into a 2-column dashboard when toggling **Advanced Filters**.
+- **Resizable Window & Persistent Layout**: Added `resize: both` support with saved window position and dimensions in `localStorage`.
+- **Minimized Floating Pill**: Added a compact dock pill anchored at `top: 60px; right: 24px;` to stay clear of bottom notifications.
+- **Active Dashboard & Live Console**: Added an in-UI bounded log console (with `Clear` button), live target counter (`Deleted: 0 / X` synced on input and start), animated progress bar, and simplified ETA (`~X min` / `< 1 min`).
+- **Modern Controls**: Added `−` / `+` stepper inputs with unit badges and toggle switches.
+- **Contextual Stop Button**: Added a dedicated `Stop` button that appears only while running/paused to abort cleanly and reset the UI.
+
+### 🔄 Changed
+- **Action Button State Machine**: Replaced separate Start/Pause buttons with a single morphing button (`Start Deleting` → `Pause` ↔ `Resume`).
+- **Visual Redesign**: Applied subtle satin gradients and smooth `cubic-bezier` animations for both Light and Dark themes (without `backdrop-filter: blur`).
+- **SPA Scope**: Updated `@match` to `youtube.com/*` so the script tracks YouTube client-side navigation reliably.
+
+### 🔧 Fixed
+- **SPA Navigation Leak**: Listens to `yt-navigate-finish` and `yt-page-data-updated` on `document`, `popstate`, and URL changes to automatically hide the UI/pill and pause deletion when leaving `/playlist`.
+- **Dark Mode & Double-Click Bug**: Replaced legacy boolean `darkMode` with `'auto' | 'dark' | 'light'` (`themeMode: 'auto'` by default), detecting `html[dark]`, `ytd-app[dark]`, `ytcfg`, and OS preference, and syncing theme classes immediately on mount.
+
+### ⚡ Improved
+- **Faster Startup Scroll**: Performs a single quick scroll pass at launch for standard runs; deep multi-pass scrolling now runs only when **Delete only unavailable** is enabled.
+
 ### [2.0.5] - 2026-03-02
 #### 🔧 Fixed
 - Trusted types security: Fixed a critical bug where the UI wouldn't appear for some users due to YouTube's strict CSP (Content Security Policy). Added a sanitization layer for `innerHTML` assignments.

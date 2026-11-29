@@ -1635,7 +1635,7 @@ function showMinimizedPill() {
   pill.innerHTML = sanitizeHTML(`
     <span style="color:#ff0000; font-size:15px; display:flex; align-items:center;">▶</span>
     <span>YT Cleaner</span>
-    <span style="font-size:11px; opacity:0.75; font-weight:500;">[Ouvrir]</span>
+    <span style="font-size:11px; opacity:0.75; font-weight:500;">[Open]</span>
   `);
 
   pill.addEventListener("click", () => {

@@ -1,5 +1,6 @@
 # YouTube Playlist Cleaner
 
+![Userscript](https://shields.io)
 [Installation](#installation) · [Changelog](https://github.com/John-nata/YT-Playlist-Cleaner/blob/main/changelog.md) · [Features](#features) · [Configuration](#configuration) · [Support](#support)
 
 
@@ -25,16 +26,18 @@ This script has been further optimised with the help of Antigravity.
 
 ## Features
 
--   **Automatically remove videos** from YouTube playlists based on watch-percentage thresholds.    
--   **Unavailable video filter** — target only private and deleted videos.    
--   **Age-based deletion** — skip videos added within the last N days.    
--   **Batch processing** with configurable delays between deletions to avoid rate limiting.    
--   **Auto-scroll functionality** to process large playlists without manual intervention.    
--   **Pause and resume** with persistent state notifications.    
--   **Complete UI redesign** featuring dark mode, status badges, and YouTube-native Material Design theming.    
--   **Multi-language support** with 18 total translations.
+- NEW **Compact & expandable dashboard**: Resizable floating UI that starts compact, expands into a 2-column dashboard for advanced filters, and minimizes into a floating dock pill.
+- NEW **Live Active Dashboard**: Integrated log console, animated progress bar, and simplified ETA (`~X min`).
+- NEW **Auto Dark Mode & SPA-aware**: Automatically syncs with YouTube's theme and hides/pauses cleanly when navigating away from playlists.
+- **Threshold-based deletion**: Automatically remove videos from YouTube playlists based on watch-percentage thresholds.
+- **Unavailable video filter**: Target only private and deleted videos.
+- **Age-based deletion**: Skip videos added within the last N days.
+- **Batch processing & smart delays**: Configurable delays, auto-pause intervals, and shuffle order to avoid rate limiting.
+- **Optimized auto-scroll**: Fast single-pass startup scroll for standard runs and deep scanning for unavailable videos.
+- **Full playback controls**:Start, Pause, Resume, and contextual Stop with instant target counter updates.
+- **Multi-language support**: Supports 34 YouTube interface languages.
 
-Now at **v2.0.5** (2026‑03‑02) [See full changelog ›](https://github.com/John-nata/YT-Playlist-Cleaner/blob/main/changelog.md)
+Now at **v3.0.0** (2026‑11‑29) [See full changelog ›](https://github.com/John-nata/YT-Playlist-Cleaner/blob/main/changelog.md)
 
 ## Usage
 
@@ -50,17 +53,19 @@ Customise the script's default behaviour by modifying the `config` object in the
 
 ```javascript
 let config = {
-  threshold: 0,              // Min watched % to delete (0 = any)
-  minDelay: 2,               // Min seconds between deletions
-  maxDelay: 12,               // Max seconds between deletions
-  maxDelete: 400,            // Max videos to delete per session
-  pauseAfter: 100,           // Pause after N deletions
-  pauseDuration: 60,         // Pause duration in seconds
-  shuffleDelete: false,      // Randomize deletion order
-  autoScrollEvery: 25,       // Auto-scroll every N deletions
-  darkMode: false,           // Dark theme
-  onlyUnavailable: false,    // NEW: Only delete [Private]/[Deleted] videos
-  deleteOlderThanDays: 0,    // NEW: Skip videos newer than N days (0 = off)
+  threshold: 0,
+  minDelay: 2,
+  maxDelay: 12,
+  maxDelete: 400,
+  pauseAfter: 100,
+  pauseDuration: 60,
+  shuffleDelete: false,
+  autoScrollEvery: 25,
+  themeMode: 'auto', // 'auto' | 'dark' | 'light'
+  onlyUnavailable: false,
+  deleteOlderThanDays: 0,
+  minimized: false,
+  advancedExpanded: false
 };
 ```
 
